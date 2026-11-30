@@ -26,7 +26,8 @@
 --
 -- - A call that fails in the database returns `nil` (or `false`) and an
 --   error message, the error records of ADO; a message of the driver
---   itself starts with `LuaSQL:`. A wrong use of the API raises an error
+--   itself starts with `LuaSQL:`, except the messages of `close` (e.g.
+--   `There are open cursors`). A wrong use of the API raises an error
 --   instead: a closed object, an argument of the wrong type, a further
 --   argument of @{connection:execute}.
 -- - An object is closed by its `close` method, by a to-be-closed variable
@@ -233,8 +234,9 @@ function luasql.ado()
     -- @type environment
 
     --- Closes the environment.
-    -- An environment with open connections stays open. The garbage
-    -- collector and a to-be-closed variable call it as well.
+    -- An environment with open connections stays open. A to-be-closed
+    -- variable calls it as well; the garbage collector has nothing to
+    -- free.
     -- @function close
     -- @treturn[1] boolean `true`
     -- @treturn[2] boolean `false` if connections are open or the
@@ -266,11 +268,13 @@ function luasql.ado()
     -- @tparam string sourcestr connection string of ADO
     -- @tparam[opt] string user user name
     -- @tparam[opt] string pass password
-    -- @tparam[opt] number opts a value of ADO's `ConnectOptionEnum`
+    -- @tparam[opt] number opts a value of ADO's `ConnectOptionEnum`; a value
+    -- of another type is ignored
     -- @treturn[1] connection the new connection
     -- @treturn[2] nil
     -- @treturn[2] string error message
-    -- @raise if the environment is closed or an argument has the wrong type
+    -- @raise if the environment is closed, or `sourcestr`, `user` or `pass`
+    -- has the wrong type
     function env:connect(sourcestr, user, pass, opts)
         if self ~= env then apierror("environment expected") end
 

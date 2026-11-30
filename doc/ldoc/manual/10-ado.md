@@ -78,7 +78,9 @@ settings, temporary objects. Pooled sessions stay open as long as any
 `conn:close()` always ends an open transaction first, so no pending work goes
 into the pool. `OLE DB Services=-2` in the connection string turns pooling
 off; a connect then costs as much as with `luasql.odbc`. Measured on one
-machine, connect and close:
+machine (localhost, ADO 10.0 with MSDASQL 10.00.19041, PostgreSQL 18.7 with
+psqlODBC 18.00.0004, MariaDB 12.3.4 with Connector/ODBC 3.2.10), connect and
+close:
 
 <table>
 <tr><th>Target</th><th>pooled</th><th><code>OLE DB Services=-2</code></th><th><code>luasql.odbc</code></th></tr>
@@ -245,8 +247,10 @@ behave as follows:
 
 ## Measured Times
 
-Measured on one machine (localhost, µs per operation), with `luasql.odbc` on
-the same DSN for comparison:
+Measured on one machine (localhost, ADO 10.0 with MSDASQL 10.00.19041,
+PostgreSQL 18.7 with psqlODBC 18.00.0004, MariaDB 12.3.4 with Connector/ODBC
+3.2.10, µs per operation), with `luasql.odbc` on the same DSN for
+comparison:
 
 <table>
 <tr><th>Operation</th><th>psqlODBC</th><th><code>luasql.odbc</code></th><th>Connector/ODBC</th><th><code>luasql.odbc</code></th></tr>
@@ -261,8 +265,6 @@ One call through luacom costs about 1.5 µs.
 
 ## Behavior Worth Knowing
 
-- No prepared statements and no parameters (section Statements and
-  Literals).
 - MariaDB `TINYINT UNSIGNED` from 128 to 255 arrives as 0 (section Data
   Types).
 - Dates and times to the millisecond, `TIME` without a fraction.
@@ -270,8 +272,6 @@ One call through luacom costs about 1.5 µs.
   Pooling).
 - A lost transaction cannot be seen; after a lost connection the first
   `commit` fails, then psqlODBC reports success (section Lost Connection).
-- `luasql._CLIENTVERSION` is the version of ADO in its own form, e.g.
-  `"10.0"`.
 
 ## Differences from lunarmodules/luasql
 
@@ -296,36 +296,13 @@ common to all drivers, among them the handling of errors, are in the
 
 ### Other changes
 
-- **Transactions:** with autocommit on the driver uses the autocommit of ADO:
-  no transaction is open, the provider commits every statement. LuaSQL begins
-  a transaction at the connect also with autocommit on and calls `CommitTrans`
-  and `BeginTrans` after every `execute`, two calls more per statement.
-- **Transactions:** with autocommit off a transaction is always open:
-  `setautocommit(false)` begins it, and ADO begins the next one at every
-  `commit` and `rollback` (`adXactCommitRetaining`, `adXactAbortRetaining`).
-- **Transactions:** `commit` and `rollback` with autocommit on return `true`
-  without calling ADO; `setautocommit` with the mode the connection has
-  returns `true` and does nothing; LuaSQL commits or rolls back its own
-  transaction and begins the next one.
-- **Transactions:** `conn:setautocommit(true)` returns `false` and a message
-  if the rollback fails, and autocommit stays off.
-- **Closing:** `close` of a closed object, `env:close()` with open connections
-  and `conn:close()` with open cursors return `false` and a message; LuaSQL
-  returns `false` alone.
-- **Closing:** `conn:close()` rolls back an open transaction and then closes.
-  If ADO still refuses to close (after a lost connection, MariaDB
-  Connector/ODBC cannot end the transaction), `close` returns `true`, the
-  connection counts as closed and the garbage collector releases it; LuaSQL
-  raises the error of ADO and leaves the environment with a connection it can
-  never close.
-- **Closing:** the garbage collector closes a cursor or a connection nobody
-  keeps (a connection only without open cursors; a cursor keeps its
-  connection, a connection its environment); LuaSQL keeps every open cursor
-  and connection in a table of its parent, so a forgotten cursor keeps
-  `conn:close()` and `env:close()` from ever succeeding.
-- **A closed object raises an error that starts with `LuaSQL:`** (e.g.
-  `LuaSQL: connection is closed`), without a position; LuaSQL raises
-  `Connection closed` with the position in `ado.lua`.
+- **A closed object or an argument of the wrong type raises an error that
+  starts with `LuaSQL:`** (e.g. `LuaSQL: connection is closed`,
+  `LuaSQL: data source must be a string`), without a position; LuaSQL raises
+  `Connection closed` or `Sourcename must be a string` with the position in
+  `ado.lua`, and passes a user name or password of another type to ADO.
+- **A fourth argument of `env:connect` that is not a number is ignored**;
+  LuaSQL passes it to `Connection.Open` as it is.
 - **`conn:execute` with an SQL that is not a string raises an error**; LuaSQL
   sends a number as text and returns the error of ADO for `nil`.
 - **`conn:execute` with further arguments raises an error** (`LuaSQL:
@@ -344,8 +321,41 @@ common to all drivers, among them the handling of errors, are in the
   open.
 - **The module returns its table** (`local luasql = require "luasql.ado"`) and
   sets no global `luasql`; LuaSQL sets the global and returns no table.
+- **`luasql._VERSION` is `"LuaSQL 2.8.1"`**, as with the other drivers; the
+  ADO driver of LuaSQL gives `"LuaSQL 2.1.1"`.
 - **Rows are read faster**: the cursor reads the field objects of ADO once;
   LuaSQL asks ADO for every field of every row anew.
+
+#### Transactions
+
+- **With autocommit on** the driver uses the autocommit of ADO: no
+  transaction is open, the provider commits every statement. LuaSQL begins a
+  transaction at the connect also with autocommit on and calls `CommitTrans`
+  and `BeginTrans` after every `execute`, two calls more per statement.
+- **With autocommit off** a transaction is always open:
+  `setautocommit(false)` begins it, and ADO begins the next one at every
+  `commit` and `rollback` (`adXactCommitRetaining`, `adXactAbortRetaining`).
+- **`commit` and `rollback` with autocommit on** return `true` without
+  calling ADO; `setautocommit` with the mode the connection has returns
+  `true` and does nothing; LuaSQL commits or rolls back its own transaction
+  and begins the next one.
+- **`conn:setautocommit(true)` returns `false` and a message if the rollback
+  fails**, and autocommit stays off.
+
+#### Closing
+
+- **`close` of a closed object, `env:close()` with open connections and
+  `conn:close()` with open cursors** return `false` and a message; LuaSQL
+  returns `false` alone.
+- **`conn:close()` rolls back an open transaction** and then closes. If ADO
+  still refuses to close (after a lost connection, MariaDB Connector/ODBC
+  cannot end the transaction), `close` returns `true`, the connection counts
+  as closed and the garbage collector releases it (see Fixes).
+- **The garbage collector closes a cursor or a connection nobody keeps** (a
+  connection only without open cursors; a cursor keeps its connection, a
+  connection its environment); LuaSQL keeps every open cursor and connection
+  in a table of its parent, so a forgotten cursor keeps `conn:close()` and
+  `env:close()` from ever succeeding.
 
 ### Additions
 
@@ -354,3 +364,18 @@ The driver has no prepared statements and binds no parameters. It adds:
 - `luasql._CLIENTVERSION`, the version of ADO in the form ADO gives it (e.g.
   `"10.0"`);
 - objects for to-be-closed variables and with `tostring`.
+
+### Fixes
+
+Among others, these faults of LuaSQL are fixed:
+
+- `cur:fetch()` without a table raised an error in Lua 5.2 and later (it
+  called the global `unpack`);
+- `commit` and `rollback` returned `false` when only the `BeginTrans` after
+  them failed, although the work was committed or rolled back;
+- with autocommit on, an `execute` whose commit failed returned `nil` and
+  left the recordset of its query open;
+- `cur:close()` raised the error of ADO when the recordset could not be
+  closed;
+- `conn:close()` after a lost connection raised the error of ADO and left the
+  environment with a connection it could never close.
