@@ -21,10 +21,12 @@ transactions and the behavior of PostgreSQL that is worth knowing.
 All objects follow the same rules:
 
 - A call that fails in the database returns `nil` (or `false`) and an error
-  message, the message of PostgreSQL or libpq after a prefix of the driver;
-  a message of the driver itself starts with `LuaSQL:`. A wrong use of the
-  API raises an error instead: a closed object, an argument of the wrong
-  type, an invalid parameter.
+  message that starts with `LuaSQL:`; a message of PostgreSQL or libpq
+  follows a short text of the driver, e.g.
+  `LuaSQL: error executing statement. PostgreSQL: ERROR: ...`. Only the
+  messages of `close` have no prefix, e.g. `There are open cursors`. A wrong
+  use of the API raises an error instead: a closed object, an argument of
+  the wrong type, an invalid parameter.
 - An object is closed by its `close` method, by a to-be-closed variable
   (`<close>`) or by the garbage collector.
 - An object can be closed only after the objects it created: an environment
@@ -91,7 +93,8 @@ checked by the driver and sent as text
 checked and sent as text; PostgreSQL keeps six digits of the fraction and
 rounds more
 @field timestamp a string `"YYYY-MM-DD"` with optional `" HH:MM:SS"` and
-fraction, checked and sent as text
+fraction, checked and sent as text; PostgreSQL keeps six digits of the
+fraction and rounds more
 @field binary a string of bytes, sent unchanged in the binary format; meant
 for `bytea` parameters
 @field null NULL: a special value, not a number, the same in all drivers;
@@ -499,7 +502,7 @@ string of its bytes. Everything else comes as the text of the server:
 `numeric` exact, e.g. `"12.30"`; `date`, `time` and `timestamp` in ISO form,
 e.g. `"2026-11-17 12:34:56.5"`; `timestamptz` with its offset; arrays,
 `json`, `interval`, `money` as PostgreSQL writes them. A column of a domain
-is read as the type of the domain.
+is read as its base type, e.g. as an integer for a domain over `integer`.
 
 After the last row the cursor is closed and `fetch` returns `nil`.
 
@@ -912,7 +915,8 @@ the connection, so a renamed type keeps its old name there.
 @treturn[1] table list of the type names, in the order of the columns
 @treturn[2] nil
 @treturn[2] string error message, if the query for a type fails, e.g. in a
-transaction aborted by an error
+transaction aborted by an error, or while results of
+@{connection:send_query} are not read yet
 @raise if the cursor is closed
 */
 /*
@@ -1666,8 +1670,9 @@ last one. With parameters the text holds one statement, and the parameters
 are given as in @{statement:execute}: one table of parameters, or variable
 arguments by position for the placeholders `$1`, `$2`, ... The statement is
 prepared at each call; for a statement that runs many times, use
-@{connection:prepare}. A wrong number of parameters gives `nil` and the
-message of the server.
+@{connection:prepare}. A wrong number of variable arguments gives `nil` and
+the message of the server; a table that leaves out a position below its
+highest one gives `nil` and `LuaSQL: parameter N has no value`.
 
 With autocommit off, a transaction is begun first if none is open.
 

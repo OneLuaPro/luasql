@@ -65,13 +65,21 @@ the values in that form.
 <tr><td><code>date</code></td><td><code>"YYYY-MM-DD"</code></td></tr>
 <tr><td><code>time</code>, <code>timestamp</code></td><td><code>"HH:MM:SS"</code>, <code>"YYYY-MM-DD HH:MM:SS"</code>, with the fraction of a second if there is one (up to six digits)</td></tr>
 <tr><td><code>timestamptz</code>, <code>timetz</code></td><td>the same with the offset of the session time zone, e.g. <code>"2026-11-17 12:30:00+01"</code></td></tr>
-<tr><td>a domain</td><td>as the type of the domain</td></tr>
+<tr><td>a domain</td><td>as its base type, e.g. an integer for a domain over <code>integer</code>; <code>getcoltypes</code> names the base type</td></tr>
 <tr><td>all other types</td><td>the text of the server, e.g. <code>interval</code> <code>"1 day 02:00:00"</code>, arrays <code>"{1,2}"</code>, <code>json</code>, <code>uuid</code>, enums</td></tr>
 <tr><td>any type, NULL</td><td><code>nil</code></td></tr>
 </table>
 
 `cur:getcoltypes()` returns the names of `pg_type`, e.g. `"int4"`,
-`"numeric"`, `"varchar (20)"`, `"_int4"` for an array of `integer`.
+`"numeric"`, `"varchar (20)"`, `"_int4"` for an array of `integer`. The
+names of types other than the built-in ones are read once per connection:
+after `ALTER TYPE ... RENAME` a connection keeps the old name in
+`getcoltypes` until it ends.
+
+`conn:execute` and `stmt:execute` return the number of rows changed as an
+integer, e.g. `1`. Statements that change no rows, e.g. `CREATE`, and an
+SQL text without a statement return 0. `INSERT ... RETURNING` returns a
+cursor.
 
 ### Parameters
 
@@ -127,6 +135,9 @@ What follows from this:
   `T.binary`.
 - **`''` is not NULL**: it is stored as an empty string, and an empty
   `T.binary` as an empty `bytea`.
+- **A string or binary value over 2 GB − 1** gives `nil` and
+  `LuaSQL: value too large to bind`; PostgreSQL itself takes at most 1 GB
+  per value.
 - **`conn:execute` with parameters takes one statement**: several give an
   error of the server. Without parameters it takes several.
 
@@ -214,16 +225,41 @@ environment and connections. Objects of the driver cannot be passed between
 threads. A thread waiting in a call of the driver, e.g. a long query, cannot
 be cancelled before the call returns.
 
+## Limitations
+
+`COPY ... FROM STDIN` and `COPY ... TO STDOUT` are not supported: they
+return `nil` and `LuaSQL: COPY FROM STDIN is not supported` (or
+`TO STDOUT`); the driver ends the COPY, so the connection stays usable.
+`COPY` with a file on the server works (with the rights for it).
+
+## Measured Times
+
+Prepared statements save a little time, since the server parses the
+statement only once. Measured on one machine (localhost, PostgreSQL 18.7,
+libpq 18.7, µs per execute):
+
+<table>
+<tr><th>Statement</th><th>autocommit</th><th><code>conn:execute</code></th><th>prepared</th></tr>
+<tr><td><code>SELECT 1</code></td><td>on</td><td>104</td><td>94</td></tr>
+<tr><td><code>SELECT $1::int4</code>, one parameter</td><td>on</td><td>116</td><td>100</td></tr>
+<tr><td><code>INSERT</code>, one parameter</td><td>on</td><td>129</td><td>104</td></tr>
+<tr><td><code>SELECT $1::int4</code>, one parameter</td><td>off</td><td>112</td><td>94</td></tr>
+<tr><td><code>INSERT</code>, one parameter</td><td>off</td><td>119</td><td>97</td></tr>
+</table>
+
+Most of the time is the round trip to the server. With autocommit off the
+driver sends one `BEGIN` per transaction, not per statement.
+
 ## Behavior Worth Knowing
 
 These come from PostgreSQL and libpq, not from the driver, and are kept as
 they are:
 
-- **Messages of the server** are in the language of `lc_messages`, which a
-  user who is not a superuser cannot change; a superuser can set it per
-  database (`ALTER DATABASE ... SET lc_messages = 'C'`). The messages of
-  libpq itself, e.g. for a lost connection, are always English. A message
-  can have several lines.
+- **Messages of the server** are in the language of `lc_messages`, which
+  only a superuser, or a role granted `SET` on it, can change; a superuser
+  can set it per database (`ALTER DATABASE ... SET lc_messages = 'C'`). The
+  messages of libpq itself, e.g. for a lost connection, are always English.
+  A message can have several lines.
 - **Messages before the logon** come in the language and the encoding of
   the server, not in UTF-8: a wrong password, an unknown user or an
   unknown database. The server sends them before the logon is done, so
@@ -246,36 +282,11 @@ they are:
   transaction of a lost connection. There is no automatic reconnect.
   `get_result` after a lost connection may add a second line to the message
   (`invalid socket`); the next call returns `nil`.
-- **`COPY ... FROM STDIN` and `COPY ... TO STDOUT`** are not supported: they
-  return `nil` and `LuaSQL: COPY FROM STDIN is not supported` (or
-  `TO STDOUT`); the driver ends the COPY, so the connection stays usable.
-  `COPY` with a file on the server works (with the rights for it).
 - **`money`** comes in the form of the locale of the server, e.g.
   `"12,50 €"`.
-- **The names of types other than the built-in ones** are read once per
-  connection: after `ALTER TYPE ... RENAME` a connection keeps the old name
-  in `getcoltypes` until it ends.
 - **A prepared statement whose table changes** (e.g. a column added to the
   table of `SELECT *`) gives `nil` and a message at its execute: prepare it
   again.
-- **The number of rows changed** is an integer, e.g. `1`. Statements that
-  change no rows, e.g. `CREATE`, and an SQL text without a statement return
-  0. `INSERT ... RETURNING` returns a cursor.
-- **Prepared statements save a little time**, since the server parses the
-  statement only once. Measured on one machine (localhost, PostgreSQL 18.7,
-  µs per execute):
-
-<table>
-<tr><th>Statement</th><th>autocommit</th><th><code>conn:execute</code></th><th>prepared</th></tr>
-<tr><td><code>SELECT 1</code></td><td>on</td><td>104</td><td>94</td></tr>
-<tr><td><code>SELECT $1::int4</code>, one parameter</td><td>on</td><td>116</td><td>100</td></tr>
-<tr><td><code>INSERT</code>, one parameter</td><td>on</td><td>129</td><td>104</td></tr>
-<tr><td><code>SELECT $1::int4</code>, one parameter</td><td>off</td><td>112</td><td>94</td></tr>
-<tr><td><code>INSERT</code>, one parameter</td><td>off</td><td>119</td><td>97</td></tr>
-</table>
-
-Most of the time is the round trip to the server. With autocommit off the
-driver sends one `BEGIN` per transaction, not per statement.
 
 ## Differences from lunarmodules/luasql
 
@@ -297,10 +308,11 @@ common to all drivers, among them the handling of errors, are in the
   instead**, because an error has aborted the transaction; LuaSQL returns
   `true`, while the changes are lost.
 - **With autocommit off, a transaction begins with the next statement**, also
-  after a `COMMIT` or `ROLLBACK` by SQL; `setautocommit(false)`, `commit` and
-  `rollback` begin none. LuaSQL begins one at once with these three functions,
-  so after a `COMMIT` or `ROLLBACK` by SQL the following statements are
-  committed at once and cannot be rolled back.
+  one sent with `send_query`, and also after a `COMMIT` or `ROLLBACK` by SQL;
+  `setautocommit(false)`, `commit` and `rollback` begin none. LuaSQL begins
+  one at once with these three functions, so after a `COMMIT` or `ROLLBACK`
+  by SQL the following statements are committed at once and cannot be
+  rolled back.
 - **`conn:commit()` and `conn:rollback()` with autocommit on return `true`**,
   and they end a transaction begun by SQL (`BEGIN`); LuaSQL returns `false`
   and only sends `COMMIT` or `ROLLBACK`.
@@ -322,6 +334,8 @@ common to all drivers, among them the handling of errors, are in the
   with open objects stays open, as with `close`; LuaSQL closes them all the
   same. `conn:close()` with an open transaction leaves it to the server, which
   rolls it back, as in LuaSQL.
+- **A closed object raises an error that starts with `LuaSQL:`** (e.g.
+  `LuaSQL: cursor is closed`); LuaSQL raises it as `bad argument #1 to ...`.
 - **Transactions:** `conn:commit()`, `conn:rollback()` and
   `conn:setautocommit(true)` return `false` and a message if the server fails
   them; LuaSQL ignores the failure. If `setautocommit(true)` cannot roll back,
@@ -355,8 +369,6 @@ common to all drivers, among them the handling of errors, are in the
   `setautocommit(true)` return `false` and a message; with LuaSQL libpq
   refuses the second `send_query`, and `execute` waits for the results and
   drops them.
-- **Asynchronous queries:** with autocommit off `send_query` begins a
-  transaction, as `execute` does.
 - **`conn:execute(sql, ...)` binds further arguments as parameters**; LuaSQL
   ignores them. With parameters the text holds one statement.
 
@@ -367,3 +379,13 @@ Beyond what the fork adds to all drivers (see the
 
 - `luasql._CLIENTVERSION`, the version of libpq loaded (e.g. `"18.7"`; LuaSQL
   means to set it but never does).
+
+### Fixes
+
+Among others, these faults of LuaSQL are fixed:
+
+- `get_result` read the message of a failed statement after freeing its
+  result;
+- `getcoltypes` could give garbage for a type name of 20 or more
+  characters, and gave `"undefined"` for a type whose OID is above 2^31;
+- a result leaked when its cursor could not be allocated.
