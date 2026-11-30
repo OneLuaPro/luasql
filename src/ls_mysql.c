@@ -24,10 +24,12 @@ results and the behavior of the server worth knowing.
 All objects follow the same rules:
 
 - A call that fails in the database returns `nil` (or `false`) and an error
-  message, the message of the server or of Connector/C after a prefix of the
-  driver; a message of the driver itself starts with `LuaSQL:`. A wrong use
-  of the API raises an error instead: a closed object, an argument of the
-  wrong type, an invalid parameter.
+  message that starts with `LuaSQL:`; a message of MariaDB or Connector/C
+  follows a short text of the driver, e.g.
+  `LuaSQL: error executing query. MySQL: ...`. Most messages of `close`
+  have no prefix, e.g. `There are open cursors`. A wrong use of the API
+  raises an error instead: a closed object, an argument of the wrong type,
+  an invalid parameter.
 - An object is closed by its `close` method, by a to-be-closed variable
   (`<close>`) or by the garbage collector.
 - An object can be closed only after the objects it created: an environment
@@ -1193,8 +1195,8 @@ procedure gives one result for each of its result sets and a status result
 at the end, also as a prepared statement, where the values of `OUT`
 parameters come as one more result. The cursor then holds the new result,
 with its own columns. Results that are not read are read and dropped by the
-next call that goes to the server. Call `nextresult` before the last
-`fetch` of a result: after it the cursor is closed.
+next call that goes to the server. Call `nextresult` before the `fetch`
+that returns `nil`: that one closes the cursor.
 
 @function nextresult
 @treturn[1] boolean `true`: the cursor holds the next result, a result set
@@ -1209,9 +1211,12 @@ statement on the connection
 @usage
 local cur = assert(conn:execute("CALL report()"))
 repeat
-  local row = cur:fetch({}, "a")
-  -- ... read the rows of this result, but not past its last one
+  for _ = 1, cur:numrows() do
+    local row = cur:fetch({}, "a")
+    -- ... use the row
+  end
 until not cur:nextresult()
+cur:close()
 */
 /*
 ** Get the next result from multiple statements
@@ -1878,10 +1883,10 @@ the query as @{connection:execute} does, and @{connection:get_result}
 returns its results one by one. The SQL text may hold several statements if
 the connection has the client flag `CLIENT_MULTI_STATEMENTS`, each giving one
 result. Until `get_result` has returned `nil`, the connection can do nothing
-else: @{connection:execute}, @{connection:prepare}, @{statement:execute} and
-`send_query` raise an error, @{connection:commit}, @{connection:rollback},
-@{connection:setautocommit} and @{statement:close} return `false` and a
-message.
+else: @{connection:execute}, @{connection:prepare}, @{statement:execute},
+`send_query` and @{connection:ping} raise an error, @{connection:commit},
+@{connection:rollback}, @{connection:setautocommit} and @{statement:close}
+return `false` and a message.
 @function send_query
 @tparam string sql the SQL statements
 @treturn[1] integer 0
@@ -2519,8 +2524,8 @@ row, before the next execute.
 @treturn[3] nil
 @treturn[3] string error message, e.g. for a position that the statement
 does not have, a wrong number of variable arguments, a date or time not in
-the form of @{type}, or an error of the server such as a value it cannot
-convert to the type of the column
+the form of @{type}, a value too large to bind, or an error of the server
+such as a value it cannot convert to the type of the column
 @raise if a cursor of the statement is open, if a parameter is not valid
 (names, mixed keys, a Lua type that cannot be bound, a table that is not a
 pair, an unknown type constant, a value that does not match its type), or
@@ -2817,7 +2822,8 @@ static int conn_setautocommit (lua_State *L) {
 Returns the value of `AUTO_INCREMENT` that the last statement generated.
 Also after an `INSERT` through a prepared statement or with parameters.
 @function getlastautoid
-@treturn integer the value, 0 if the last statement generated none
+@treturn integer the value, 0 if the last statement generated none, also
+after an error that ended the transaction (the driver then asks the server)
 @raise if the connection is closed
 */
 /*
@@ -2849,8 +2855,8 @@ out of the source code. A new connection is in autocommit mode.
 @tparam[opt] string host the host name or address
 @tparam[opt] integer port the port, 0 for the default
 @tparam[opt] string socket the Unix socket or the named pipe
-@tparam[opt] integer flags client flags of the module, added up, e.g.
-`driver.CLIENT_MULTI_STATEMENTS + driver.CLIENT_FOUND_ROWS`
+@tparam[opt] integer flags client flags of the module, combined with `|`,
+e.g. `driver.CLIENT_MULTI_STATEMENTS | driver.CLIENT_FOUND_ROWS`
 @treturn[1] connection the new connection
 @treturn[2] nil
 @treturn[2] string error message, e.g. for a wrong password or a database

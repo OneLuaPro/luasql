@@ -28,16 +28,14 @@ connection is in autocommit mode.
   `driver.CLIENT_SSL_VERIFY_SERVER_CERT_DISABLE` (TLS without verifying the
   certificate). They use the bits of `CLIENT_SSL` and
   `CLIENT_SSL_VERIFY_SERVER_CERT` of Connector/C with the opposite meaning.
-- **The other client flags** are fields of the module too and are added up
-  for the last argument: `CLIENT_FOUND_ROWS` (an `UPDATE` counts the rows it
-  matched instead of those it changed), `CLIENT_COMPRESS`,
-  `CLIENT_IGNORE_SPACE`, `CLIENT_INTERACTIVE`, `CLIENT_MULTI_STATEMENTS`
-  (several statements in one `conn:execute`) and `CLIENT_MULTI_RESULTS`.
+- **The other client flags** are fields of the module too; they are
+  explained in the table under "Additions" at the end of this topic.
 - **Option files** of Connector/C are read: `my.ini` and `my.cnf` in the
   Windows directory, in `C:\`, in the directory of the program and in
-  `MARIADB_HOME`, with the groups `[client]`, `[client-server]`,
-  `[client-mariadb]` and `[client-lua]`. An option there, e.g.
-  `default-character-set`, changes every connection of the driver.
+  `MARIADB_HOME` (or `MYSQL_HOME` if that is not set), with the groups
+  `[client]`, `[client-server]`, `[client-mariadb]` and `[client-lua]`. An
+  option there, e.g. `default-character-set`, changes every connection of
+  the driver.
 
 ```lua
 local conn = assert(env:connect("luatest", "luatest",
@@ -158,7 +156,12 @@ MariaDB):
   (`mysql_stmt_send_long_data`): a statement with its values must fit into
   `max_allowed_packet` of the server (16 MB by default). A larger value gives
   `nil` and `Got a packet bigger than 'max_allowed_packet' bytes`, and the
-  server ends the connection.
+  server ends the connection. A string or binary value over 4 GB − 1 gives
+  `nil` and `LuaSQL: value too large to bind` before anything is sent.
+- **Prepared statements on the server**: a statement closed by the garbage
+  collector, or the statement of `conn:execute` with parameters whose cursor
+  was collected, is closed on the server with the next call of its
+  connection; the end of the connection closes them all.
 
 ## Transactions
 
@@ -180,7 +183,8 @@ MariaDB):
   an earlier error, COMMIT rolled back the work done since that error`.
   `conn:rollback()` and `conn:setautocommit(true)` end this state. This
   holds for statements, prepared statements and later results of a
-  `CALL`.
+  `CALL`. Since the driver asks the server, `conn:getlastautoid()` then
+  returns 0.
 - **Not detected**: a transaction ended by SQL (`COMMIT`, `ROLLBACK`, also in
   a procedure); with autocommit off use `conn:commit()` and
   `conn:rollback()`. And a failing DDL: DDL commits the open transaction
@@ -202,7 +206,7 @@ end.
 ```lua
 local cur = assert(conn:execute("CALL report()"))
 print(cur:fetch())             -- the first result set
-if cur:nextresult() then       -- before the last fetch of the first one
+if cur:nextresult() then       -- before a fetch of the first one returns nil
    print(cur:fetch())          -- the second
 end
 cur:close()
@@ -211,8 +215,8 @@ cur:close()
 - `cur:nextresult()` moves the cursor to the next result; it returns `false`,
   `0` and `""` for a result without rows, such as the status result of a
   `CALL`, `false`, the number and the message for an error, and `false` and
-  `-1` when there are no more. Call it before the last `fetch` of a result:
-  after that the cursor is closed. `conn:get_result()` returns the further
+  `-1` when there are no more. Call it before the `fetch` that returns
+  `nil`: that one closes the cursor. `conn:get_result()` returns the further
   results of `conn:execute` as well, after the cursor is closed.
 - **Results that were not read are read and dropped by the next call that
   goes to the server** (`execute`, `prepare`, `stmt:execute`, `stmt:close`,
@@ -243,8 +247,8 @@ asynchronous: Connector/C is used in its blocking mode.
   of rows changed, or `nil` and a message for an error, and `nil` without a
   message after the last one.
 - **Until `get_result` has returned `nil`, the connection can do nothing
-  else**: `execute`, `prepare`, `stmt:execute` and `send_query` raise an
-  error, `commit`, `rollback`, `setautocommit` and `stmt:close` return
+  else**: `execute`, `prepare`, `stmt:execute`, `send_query` and `ping`
+  raise an error, `commit`, `rollback`, `setautocommit` and `stmt:close` return
   `false` and a message, as with PostgreSQL.
 
 ## Large Results
@@ -263,19 +267,38 @@ the lanes of Lua Lanes, can use the driver at the same time, each with its
 own environment and connections. Objects of the driver cannot be passed
 between threads.
 
+## Measured Times
+
+Prepared statements save a little time, and reading a large result through
+the binary protocol saves more, since the client converts no text to
+numbers. `conn:execute` with parameters costs a second round trip, for the
+prepare, at each call: for a statement that runs often, prepare it once.
+Measured on one machine (localhost, MariaDB 12.3.4, Connector/C 3.4.11, µs
+per call):
+
+<table>
+<tr><th>Statement</th><th>autocommit</th><th><code>conn:execute</code>, text</th><th>prepared</th><th><code>conn:execute(sql, arg)</code></th></tr>
+<tr><td><code>SELECT 1</code></td><td>on</td><td>111.5</td><td>106.5</td><td></td></tr>
+<tr><td><code>SELECT ?</code>, one parameter (text: <code>SELECT 42</code>)</td><td>on</td><td>112</td><td>107.5</td><td>248</td></tr>
+<tr><td><code>INSERT</code>, one parameter</td><td>on</td><td>249.5</td><td>248</td><td>409</td></tr>
+<tr><td><code>SELECT ?</code>, one parameter</td><td>off</td><td>112</td><td>107.5</td><td>247</td></tr>
+<tr><td><code>INSERT</code>, one parameter</td><td>off</td><td>124</td><td>119</td><td>267</td></tr>
+<tr><td>1000 rows of 10 columns</td><td>on</td><td>3400</td><td>2650</td><td></td></tr>
+</table>
+
+Most of the time is the round trip to the server; an `INSERT` with
+autocommit on also waits for the commit to be written.
+
 ## Behavior Worth Knowing
 
 These come from MariaDB and Connector/C, not from the driver, and are kept
 as they are:
 
-- **The number of rows changed** is an integer. An `UPDATE` counts the rows
-  it changed, not those it matched: setting a column to its own value counts
-  0 (with `CLIENT_FOUND_ROWS` it counts the matched rows). Statements that
-  change no rows, e.g. `CREATE`, return 0, and so does an SQL text with only
-  a comment; an empty text gives an error (`Query was empty`).
-- **`conn:getlastautoid()`** returns the value of the last `INSERT`, also
-  through a prepared statement. After an error that ended the transaction
-  the driver has asked the server a question, and the value is 0.
+- **The number of rows changed**: an `UPDATE` counts the rows it changed,
+  not those it matched: setting a column to its own value counts 0 (with
+  `CLIENT_FOUND_ROWS` it counts the matched rows). Statements that change
+  no rows, e.g. `CREATE`, return 0, and so does an SQL text with only a
+  comment; an empty text gives an error (`Query was empty`).
 - **A connection lost** gives `nil` and the message of Connector/C, e.g.
   `Lost connection to server during query`; `conn:ping()` returns `false`.
   There is no automatic reconnect.
@@ -299,28 +322,6 @@ as they are:
   state after the prepare (`mysql_stmt_reset`, one round trip, only after
   such an error): it can run again, and the other statements close as
   usual.
-- **Prepared statements on the server**: a statement closed by the garbage
-  collector, or the statement of `conn:execute` with parameters whose cursor
-  was collected, is closed on the server with the next call of its
-  connection; the end of the connection closes them all.
-- **Prepared statements save a little time**, and reading a large result
-  through the binary protocol saves more, since the client converts no text
-  to numbers. `conn:execute` with parameters costs a second round trip, for
-  the prepare, at each call: for a statement that runs often, prepare it
-  once. Measured on one machine (localhost, MariaDB 12.3.4, µs per call):
-
-<table>
-<tr><th>Statement</th><th>autocommit</th><th><code>conn:execute</code>, text</th><th>prepared</th><th><code>conn:execute(sql, arg)</code></th></tr>
-<tr><td><code>SELECT 1</code></td><td>on</td><td>111.5</td><td>106.5</td><td></td></tr>
-<tr><td><code>SELECT ?</code>, one parameter (text: <code>SELECT 42</code>)</td><td>on</td><td>112</td><td>107.5</td><td>248</td></tr>
-<tr><td><code>INSERT</code>, one parameter</td><td>on</td><td>249.5</td><td>248</td><td>409</td></tr>
-<tr><td><code>SELECT ?</code>, one parameter</td><td>off</td><td>112</td><td>107.5</td><td>247</td></tr>
-<tr><td><code>INSERT</code>, one parameter</td><td>off</td><td>124</td><td>119</td><td>267</td></tr>
-<tr><td>1000 rows of 10 columns</td><td>on</td><td>3400</td><td>2650</td><td></td></tr>
-</table>
-
-Most of the time is the round trip to the server; an `INSERT` with
-autocommit on also waits for the commit to be written.
 
 ## Differences from lunarmodules/luasql
 
@@ -365,51 +366,10 @@ common to all drivers, among them the handling of errors, are in the
   environment with open objects stays open, as with `close`; LuaSQL closes
   them all the same. `conn:close()` with an open transaction leaves it to the
   server, which rolls it back, as in LuaSQL.
-- **The client library is initialised once and never ended**; LuaSQL ends it
-  with `env:close()` and when an environment is collected, after which the
-  connections of other environments crash the process.
-- **Transactions:** `commit`, `rollback` and `setautocommit` return `false`
-  and a message if the server fails them; LuaSQL: `commit` and `rollback`
-  return `false` without a message, `setautocommit` ignores the failure. If
-  `setautocommit(true)` cannot roll back, autocommit stays off.
-- **Transactions:** after a lost connection, `conn:rollback()` and
-  `conn:setautocommit(true)` return `true` (the server rolls back the
-  transaction of a lost connection), `conn:commit()` returns `false` and a
-  message.
-- **Several results** (statements with `CLIENT_MULTI_STATEMENTS`, and the
-  extra status result of every `CALL`): results that were not read are read
-  and dropped before the next call that goes to the server (`execute`,
-  `prepare`, `stmt:execute`, `stmt:close`, `send_query`, `commit`, `rollback`,
-  `setautocommit`, `ping`); with LuaSQL that call and every later one fail
-  with `Commands out of sync`, so a connection is unusable after a `CALL`.
-- **Several results:** if one of these results is an error, the call returns
-  it (`nil` or `false` and the message "LuaSQL: a later result of the previous
-  statement failed, call not executed: " followed by the message of the
-  server) and does nothing else; `ping` and `stmt:close` pass it on to the
-  next call. `conn:close` does not report it.
-- **Several results:** `cur:nextresult()` returns `false`, the error number
-  and the message of the server; LuaSQL returns `false`, `1` and `"Unknown"`.
-  The cursor takes the columns of the new result (LuaSQL keeps those of the
-  first), and a statement without a result set in between no longer crashes
-  the next `fetch`.
-- **Several results:** `cur:nextresult()` and `cur:hasnextresult()` only see
-  the results of the statement the cursor comes from: after another statement
-  on the connection they return `false` and `-1`, and `false`; LuaSQL hands
-  out the results of the newer statement.
-- **Asynchronous queries** (`send_query`, `poll`, `get_result`, `getfd`) are
-  not asynchronous, as with LuaSQL, which never compiles in the non-blocking
-  API of MariaDB Connector/C: `send_query` waits for the query; `poll` returns
-  `false` and `0`.
-- **Asynchronous queries:** `send_query` returns `nil` and a message if the
-  query fails; LuaSQL returns `0` and `1`, and the message comes from
-  `get_result`.
-- **Asynchronous queries:** while results of `send_query` were not read with
-  `get_result` (until it returns `nil`), `execute` and `send_query` raise an
-  error, and `commit`, `rollback` and `setautocommit` return `false` and a
-  message, as with postgres; with LuaSQL they fail with
-  `Commands out of sync`.
-- **Asynchronous queries:** `getfd` returns the socket of `mysql_get_socket`
-  on all systems, without cutting it to 32 bits.
+- **A closed object raises an error that starts with `LuaSQL:`** (e.g.
+  `LuaSQL: cursor is closed`); LuaSQL raises it as `bad argument #1 to ...`.
+- **The client library is initialized once and never ended**; LuaSQL ends it
+  with `env:close()` and when an environment is collected.
 - **`cur:getcoltypes()`** gives `"decimal"`, `"bit"` and `"geometry"` for
   these types (LuaSQL: `"undefined"`), `"string"` for `TEXT` columns (LuaSQL:
   `"binary"`, as for `BLOB`), and the length of `JSON` and `GEOMETRY` columns
@@ -419,12 +379,59 @@ common to all drivers, among them the handling of errors, are in the
 - **`cur:seek()` with a negative row number** raises an error; LuaSQL moves
   past the last row.
 - **`conn:ping()` returns `false` for a connection lost during a call too**
-  (LuaSQL raises an error then), and its error message is no longer read as a
-  format string.
+  (LuaSQL raises an error then).
 - **`conn:execute(sql, ...)` binds further arguments as parameters**; LuaSQL
   ignores them. With parameters, also a single `nil` or an empty table, the
   driver prepares the statement, executes it and closes it again, so the text
   holds one statement.
+
+#### Transactions
+
+- **A failure of the server**: `commit`, `rollback` and `setautocommit`
+  return `false` and a message; LuaSQL: `commit` and `rollback` return
+  `false` without a message, `setautocommit` ignores the failure. If
+  `setautocommit(true)` cannot roll back, autocommit stays off.
+- **A lost connection**: `conn:rollback()` and `conn:setautocommit(true)`
+  return `true` (the server rolls back the transaction of a lost
+  connection), `conn:commit()` returns `false` and a message.
+
+#### Several Results
+
+These are the results of statements with `CLIENT_MULTI_STATEMENTS` and the
+extra status result of every `CALL`.
+
+- **Results that were not read** are read and dropped before the next call
+  that goes to the server (`execute`, `prepare`, `stmt:execute`,
+  `stmt:close`, `send_query`, `commit`, `rollback`, `setautocommit`,
+  `ping`); with LuaSQL that call and every later one fail with
+  `Commands out of sync`, so a connection is unusable after a `CALL`.
+- **An error in one of these results** is returned by that call (`nil` or
+  `false` and the message "LuaSQL: a later result of the previous statement
+  failed, call not executed: " followed by the message of the server), and
+  the call does nothing else; `ping` and `stmt:close` pass it on to the next
+  call. `conn:close` does not report it.
+- **`cur:nextresult()` returns `false`, the error number and the message of
+  the server**; LuaSQL returns `false`, `1` and `"Unknown"`. The cursor takes
+  the columns of the new result (LuaSQL keeps those of the first).
+- **`cur:nextresult()` and `cur:hasnextresult()` only see the results of the
+  statement the cursor comes from**: after another statement on the
+  connection they return `false` and `-1`, and `false`; LuaSQL hands out the
+  results of the newer statement.
+
+#### Asynchronous Queries
+
+- **`send_query`, `poll`, `get_result` and `getfd` are not asynchronous**, as
+  with LuaSQL, which never compiles in the non-blocking API of MariaDB
+  Connector/C: `send_query` waits for the query; `poll` returns `false` and
+  `0`.
+- **`send_query` returns `nil` and a message if the query fails**; LuaSQL
+  returns `0` and `1`, and the message comes from `get_result`.
+- **Results of `send_query` not read yet**: until `get_result` has returned
+  `nil`, `execute` and `send_query` raise an error, and `commit`, `rollback`
+  and `setautocommit` return `false` and a message, as with postgres; with
+  LuaSQL they fail with `Commands out of sync`.
+- **`getfd`** returns the socket of `mysql_get_socket` on all systems,
+  without cutting it to 32 bits.
 
 ### Additions
 
@@ -432,12 +439,44 @@ Beyond what the fork adds to all drivers (see the
 @{01-introduction.md|introduction}):
 
 - values of the same type through the text and the binary protocol;
-- TLS by default, as MariaDB Connector/C 3.4 does it (a connection is
-  encrypted and the certificate of the server is verified), with the flags
-  `luasql.CLIENT_SSL_DISABLE` (no TLS) and
-  `luasql.CLIENT_SSL_VERIFY_SERVER_CERT_DISABLE` (TLS without verifying the
-  certificate) for the last argument of `env:connect`; they use the bits of
-  `CLIENT_SSL` and `CLIENT_SSL_VERIFY_SERVER_CERT` with the opposite meaning;
-- the other useful client flags as fields of the module too:
-  `CLIENT_FOUND_ROWS`, `CLIENT_COMPRESS`, `CLIENT_IGNORE_SPACE`,
-  `CLIENT_INTERACTIVE`, `CLIENT_MULTI_STATEMENTS`, `CLIENT_MULTI_RESULTS`.
+- TLS by default, as MariaDB Connector/C 3.4 does it: a connection is
+  encrypted and the certificate of the server is verified;
+- the client flags of the table below as fields of the module, for the last
+  argument of `env:connect`.
+
+<table>
+<tr><th>Flag</th><th>Meaning</th></tr>
+<tr><td><code>CLIENT_SSL_DISABLE</code></td><td>No TLS: the connection is not encrypted. It uses the bit of <code>CLIENT_SSL</code> of Connector/C with the opposite meaning, and wins over <code>CLIENT_SSL_VERIFY_SERVER_CERT_DISABLE</code>.</td></tr>
+<tr><td><code>CLIENT_SSL_VERIFY_SERVER_CERT_DISABLE</code></td><td>TLS without verifying the certificate of the server: the connection is encrypted, but the client does not check whom it talks to. It uses the bit of <code>CLIENT_SSL_VERIFY_SERVER_CERT</code> of Connector/C with the opposite meaning.</td></tr>
+<tr><td><code>CLIENT_FOUND_ROWS</code></td><td>An <code>UPDATE</code> returns the number of rows it matched instead of those it changed.</td></tr>
+<tr><td><code>CLIENT_COMPRESS</code></td><td>The client and the server compress what they send, if the server allows it: less data on a slow network, more work on both sides.</td></tr>
+<tr><td><code>CLIENT_IGNORE_SPACE</code></td><td>Spaces are allowed between the name of a function and its <code>(</code>; the names of all functions become reserved words.</td></tr>
+<tr><td><code>CLIENT_INTERACTIVE</code></td><td>The server closes an idle connection after <code>interactive_timeout</code> seconds instead of <code>wait_timeout</code> seconds.</td></tr>
+<tr><td><code>CLIENT_MULTI_STATEMENTS</code></td><td>Several statements, separated by <code>;</code>, in one <code>conn:execute</code> or <code>conn:send_query</code> without parameters (see Several Results).</td></tr>
+<tr><td><code>CLIENT_MULTI_RESULTS</code></td><td>Several results of one statement, e.g. of a <code>CALL</code>. Connector/C always sets it, so the flag changes nothing.</td></tr>
+</table>
+
+Several flags are combined with the bitwise or `|` of Lua:
+
+```lua
+local conn = assert(env:connect("luatest", "luatest",
+                                os.getenv("MYSQL_TEST_PASSWORD"),
+                                "localhost", 3306, nil,
+                                driver.CLIENT_MULTI_STATEMENTS |
+                                driver.CLIENT_FOUND_ROWS))
+```
+
+`+` gives the same as long as no flag appears twice; `|` is safe also then.
+
+### Fixes
+
+Among others, these faults of LuaSQL are fixed:
+
+- `env:close()` and a collected environment ended the client library, after
+  which the connections of other environments crashed the process;
+- `fetch` after `nextresult` crashed when a statement without a result set
+  came in between;
+- `conn:ping()` passed the message of the client library to `luaL_error` as
+  a format string;
+- the message of a failed connect was cut to 99 characters without a
+  terminating zero, so a long message could carry bytes beyond it.
