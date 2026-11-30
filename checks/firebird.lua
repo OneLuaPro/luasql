@@ -17,7 +17,8 @@
 --
 -- All scenarios run in their order, or only those given with --scenario
 -- (repeatable). The test tables are dropped at the end unless --keep is
--- given. Exit code: 0 = all checks passed, 1 = at least one check failed.
+-- given. Exit code: 0 = all checks passed, 1 = at least one check failed,
+-- 2 = missing variables or an unknown scenario.
 
 local argparse = require "argparse"
 

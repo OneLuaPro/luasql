@@ -7,11 +7,12 @@
 /***
 Firebird driver of LuaSQL.
 
-`luasql.firebird` connects Lua to Firebird databases through the client
-library of Firebird (`fbclient`), to a server or to an embedded database.
-It implements the common LuaSQL objects (@{environment}, @{connection},
-@{cursor}) and prepared statements (@{statement}) with typed parameters
-that stay with the statement, as the other drivers do.
+`luasql.firebird` connects Lua to a Firebird server through the client
+library of Firebird; in OneLuaPro the client is built into the driver and
+has no embedded engine. It implements the common LuaSQL objects
+(@{environment}, @{connection}, @{cursor}) and prepared statements
+(@{statement}) with typed parameters that stay with the statement, as the
+other drivers do.
 
 Text is UTF-8 in both directions: the connection uses the character set
 UTF8, and the server converts the text of all character sets. The
@@ -22,8 +23,10 @@ All objects follow the same rules:
 
 - A call that fails in the database returns `nil` (or `false`) and an error
   message, the message of Firebird; a message of the driver itself starts
-  with `LuaSQL:`. A wrong use of the API raises an error instead: a closed
-  object, an argument of the wrong type, an invalid parameter.
+  with `LuaSQL:`, except some messages of `close` (e.g.
+  `Connection is already closed`). A wrong use of the API raises an error
+  instead: a closed object, an argument of the wrong type, an invalid
+  parameter.
 - An object is closed by its `close` method, by a to-be-closed variable
   (`<close>`) or by the garbage collector.
 - An object can be closed only after the objects it created: an environment
@@ -32,14 +35,14 @@ All objects follow the same rules:
 Besides the function @{firebird} and the table @{type}, the module holds the
 strings `_VERSION` (e.g. `"LuaSQL 2.8.1 (for Lua 5.5)"`), `_COPYRIGHT`,
 `_DESCRIPTION` and `_CLIENTVERSION` (the version of the client library, e.g.
-`"WI-V5.0.4.1812 Firebird 5.0"`).
+`"WI-T6.3.0.2469 Firebird 6.0 Initial"`).
 
 @module luasql.firebird
 @usage
 local driver = require "luasql.firebird"
 local env  = assert(driver.firebird())
-local conn = assert(env:connect("localhost:C:/data/fruit.fdb", "SYSDBA",
-                                os.getenv("ISC_PASSWORD")))
+local conn = assert(env:connect("localhost:C:/data/fruit.fdb", "LUATEST",
+                                os.getenv("FIREBIRD_TEST_PASSWORD")))
 local cur  = assert(conn:execute("SELECT id, name FROM fruit ORDER BY id"))
 local id, name = cur:fetch()
 while id do
@@ -1488,7 +1491,8 @@ return a cursor with their one row, which is read here as well.
 @treturn[2] integer the number of rows changed, for any other statement
 @treturn[3] nil
 @treturn[3] string error message
-@raise if a parameter is not valid, as in @{statement:execute}
+@raise if the connection is closed or a parameter is not valid, as in
+@{statement:execute}
 @usage
 local n = assert(conn:execute("UPDATE emp SET sal = sal * 1.1 WHERE dept = ?", 10))
 print(n .. " rows updated")
@@ -1566,6 +1570,7 @@ statement: `SELECT ?` fails, `SELECT CAST(? AS INTEGER)` works.
 @treturn[2] nil
 @treturn[2] string error message, e.g. for a syntax error or a parameter of
 unknown type
+@raise if the connection is closed
 @usage
 local stmt = assert(conn:prepare("INSERT INTO emp (id, name) VALUES (?, ?)"))
 assert(stmt:execute(1, "Smith"))
@@ -1664,10 +1669,10 @@ row, before the next execute.
 does not have, a wrong number of variable arguments, a date or time not in
 the form of @{type}, or an error of Firebird such as a value it cannot
 convert to the type of the parameter
-@raise if a cursor of the statement is open, or if a parameter is not
-valid: names, mixed keys, a Lua type that cannot be bound (e.g. a function),
-a table that is not a pair, an unknown type constant, or a value that does
-not match its type
+@raise if the statement is closed, if a cursor of the statement is open, or
+if a parameter is not valid: names, mixed keys, a Lua type that cannot be
+bound (e.g. a function), a table that is not a pair, an unknown type
+constant, or a value that does not match its type
 @usage
 local stmt = assert(conn:prepare("SELECT name FROM emp WHERE id = ?"))
 local cur = assert(stmt:execute(7))
@@ -1723,7 +1728,7 @@ execute gives `nil` and `LuaSQL: parameter N has no value`.
 
 @function reset
 @treturn boolean `true`
-@raise if a cursor of the statement is open
+@raise if the statement is closed or a cursor of the statement is open
 */
 /*
 ** Forgets the values of the statement.
@@ -1862,6 +1867,7 @@ and the result is `true`.
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`
 @treturn[2] string error message
+@raise if the connection is closed
 */
 /*
 ** Commits the current transaction
@@ -1890,6 +1896,7 @@ the client clears the error, and the result is `true`.
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`
 @treturn[2] string error message
+@raise if the connection is closed
 */
 /*
 ** Rolls back the current transaction
@@ -1924,6 +1931,7 @@ cursor, committed.
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`
 @treturn[2] string error message, if the rollback fails
+@raise if the connection is closed
 */
 /*
 ** Sets the autocommit state of the connection
@@ -2270,6 +2278,7 @@ that commit is the result of this `fetch`.
 @treturn[3] nil
 @treturn[3] string error message, e.g. for an error of the server in a row,
 or for a column of type `ARRAY`
+@raise if the cursor is closed
 @usage
 local row = cur:fetch({}, "a")
 while row do
@@ -2405,6 +2414,7 @@ The name of a column is its alias (`AS`), else the name the server chooses,
 in upper case unless it was quoted, e.g. `"ID"`.
 @function getcolnames
 @treturn table list of the names, in the order of the columns
+@raise if the cursor is closed
 */
 /*
 ** Returns a table of column names from the query
@@ -2437,6 +2447,7 @@ A type is named by the Lua value it gives: `"integer"`, `"number"`,
 text), `"boolean"`, or `"unknown"` for `ARRAY`.
 @function getcoltypes
 @treturn table list of the type names, in the order of the columns
+@raise if the cursor is closed
 */
 /*
 ** Returns a table of column types from the query
@@ -2592,6 +2603,7 @@ mode, and its statements use the SQL dialect of the database.
 @treturn[2] nil
 @treturn[2] string error message, e.g. for a wrong password or a database
 that cannot be found
+@raise if the environment is closed
 @usage
 local conn = assert(env:connect("localhost:C:/data/test.fdb", "LUATEST",
                                 os.getenv("FIREBIRD_TEST_PASSWORD")))

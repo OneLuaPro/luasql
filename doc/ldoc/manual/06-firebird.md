@@ -142,7 +142,7 @@ What follows from the conversion by the server:
 - `conn:close()`, the garbage collector and a to-be-closed variable roll
   back the transaction of the connection.
 - **Locks are waited for without a limit**, in both modes: the driver has
-  no option for `NOWAIT` or a lock timeout yet. With `SNAPSHOT`, a
+  no option for `NOWAIT` or a lock timeout. With `SNAPSHOT`, a
   transaction that waited for a row lock cannot change or lock the row
   once the holder has committed: it gets `update conflicts with concurrent
   update` and must roll back; it goes on only if the holder rolls back.
@@ -161,22 +161,34 @@ What follows from the conversion by the server:
   accepted; they make sense with autocommit off, since with autocommit on a
   transaction ends with its statement or cursor.
 - **Autocommit costs time**: a statement needs a start and a commit of its
-  transaction in addition. Measured on one machine, a small query took about
-  twice as long with autocommit on. Many statements in a row are faster with
+  transaction in addition. Measured on one machine (localhost, Firebird
+  5.0.4, client 6.0), a small query took about twice as long with autocommit
+  on. Many statements in a row are faster with
   autocommit off and one commit at the end.
+
+## Reading Rows
+
+The first row of a query is read at the execute. An error in it, e.g. a
+division by zero or an overflow, is the result of `conn:execute` or
+`stmt:execute`, not of the first `fetch`; a lock of `WITH LOCK` is taken at
+the execute as well. The client sends the open of a query only with the
+next call on the statement; the driver makes that call at the execute, so
+that an error of the open is an error of the execute. Errors in later rows
+come from `fetch`.
+
+## Measured Times
+
+Prepared statements save time. Measured on one machine (localhost, Firebird
+5.0.4, client 6.0) with a short query, a prepared statement took about
+160 µs per execute in one transaction and about 620 µs with autocommit on;
+`conn:execute` with autocommit on, which prepares at each call, about
+750 µs.
 
 ## Behavior Worth Knowing
 
 These come from Firebird and its client, not from the driver, and are kept
 as they are:
 
-- **The first row of a query is read at the execute.** An error in it,
-  e.g. a division by zero or an overflow, is the result of `conn:execute` or
-  `stmt:execute`, not of the first `fetch`; a lock of `WITH LOCK` is taken
-  at the execute as well. The client sends the open of a query only with
-  the next call on the statement; the driver makes that call at the
-  execute, so that an error of the open is an error of the execute. Errors
-  in later rows come from `fetch`.
 - **The client reads rows ahead.** After a lost connection, `fetch` still
   returns the rows the client has already read, then `nil` and a message.
   `conn:rollback()` and `conn:close()` return `true` then: the client takes
@@ -190,15 +202,8 @@ as they are:
 - **`EXECUTE BLOCK` with `SUSPEND`** is a query that runs while it is read:
   each `fetch` runs the block up to its next `SUSPEND`. Without `SUSPEND` it
   gives no row.
-- **The number of rows changed** is an integer, e.g. `1`. Statements that
-  change no rows, e.g. `CREATE`, return 0.
-- **Prepared statements save time**: measured on one machine with a short
-  query, a prepared statement took about 160 µs per execute in one
-  transaction and about 620 µs with autocommit on; `conn:execute` with
-  autocommit on, which prepares at each call, about 750 µs. Earlier
-  versions of the driver gave each cursor a name, which cost a call to the
-  server per query: about 270 µs per execute of a prepared statement in
-  one transaction, 880 µs for `conn:execute` with autocommit on.
+- **The number of rows changed**: statements that change no rows, e.g.
+  `CREATE`, return 0.
 
 ## Differences from lunarmodules/luasql
 
@@ -220,8 +225,8 @@ common to all drivers, among them the handling of errors, are in the
   readable. LuaSQL keeps one transaction for the whole life of a connection
   (it only retains it at a commit or rollback), so a connection never sees
   what others commit after it has connected. A statement costs a start and a
-  commit more than before: measured on one machine, a small query takes about
-  twice as long with autocommit on, while nothing changes with autocommit off.
+  commit more than before (see Transactions); with autocommit off nothing
+  changes.
 - **`conn:setautocommit(true)` rolls back pending work**; LuaSQL leaves it
   pending, and the next statement that changes data commits it.
 - **Text is always UTF-8.** The character set of the connection is UTF8: the
@@ -246,22 +251,27 @@ common to all drivers, among them the handling of errors, are in the
 
 ### Other changes
 
-- **`cur:fetch()` on a closed cursor** raises an error; LuaSQL returns no
+- **A closed object raises an error that starts with `LuaSQL:`** (e.g.
+  `LuaSQL: connection is closed`); LuaSQL raises it as
+  `bad argument #1 to ...`, and `cur:fetch()` on a closed cursor returns no
   value. After the last row `fetch` returns `nil` and closes the cursor;
   LuaSQL returns no value (the same for `local row = cur:fetch()`).
 - **`conn:close()` with open cursors** returns `false` and a message; LuaSQL
   returns `nil` and a message. A to-be-closed connection or environment with
   open objects stays open, as with `close`; LuaSQL closes them all the same,
   and the cursors of such a connection are left on a closed connection.
-- **An error while reading a `BLOB`** returns `nil` and a message; LuaSQL
-  returns what was read so far, or an empty string, without a message.
+- **An error while reading a `BLOB`** returns `nil` and a message (see
+  Fixes).
 - **A column of type `ARRAY`** is `nil` where it is NULL; a value returns
-  `nil` and a message (not supported). LuaSQL gives the client no valid buffer
-  for such a column, so a `fetch` fails or writes to random memory, also where
-  it is NULL.
+  `nil` and a message (not supported). LuaSQL gives the client no valid
+  buffer for such a column (see Fixes).
 - **`BOOLEAN` is read as a boolean**, and `INT128`, `DECFLOAT` and the types
-  `WITH TIME ZONE` as text written by the server; LuaSQL returns the string
-  `"<unsupported data type>"` for them.
+  `WITH TIME ZONE` as text written by the server; LuaSQL gives the client no
+  valid buffer for them (see Fixes).
+- **`cur:getcoltypes()`** names `NUMERIC` and `DECIMAL` with a scale
+  `"string"`, `BOOLEAN` `"boolean"`, and `INT128`, `DECFLOAT` and the types
+  `WITH TIME ZONE` `"string"`; LuaSQL names them `"integer"`, `"unknown"`
+  and `"unknown"`.
 - **`INSERT ... RETURNING` and `EXECUTE PROCEDURE` with output** return a
   cursor with their one row; with LuaSQL and a current client the `fetch` of
   that cursor fails (`Cursor is not open`).
@@ -285,3 +295,19 @@ Beyond what the fork adds to all drivers (see the
 
 - long values as temporary `BLOB`s;
 - `luasql._CLIENTVERSION`, the version of the Firebird client library.
+
+### Fixes
+
+Among others, these faults of LuaSQL are fixed:
+
+- a query whose open failed left a cursor with unset fields to the garbage
+  collector, which could crash the process;
+- a statement that failed was left on the server;
+- a column of a type the driver did not know (`BOOLEAN`, `INT128`,
+  `DECFLOAT`, the types `WITH TIME ZONE`, `ARRAY`) got no valid buffer, so
+  the client could write its value to random memory or the fetch failed;
+- an error while reading a `BLOB` was ignored: the value was what had been
+  read so far, or an empty string;
+- the user name and the password were copied into a buffer of 256 bytes
+  without a check of their length;
+- a connect whose transaction did not start left the database attached.
