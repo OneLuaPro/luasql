@@ -67,27 +67,29 @@ they are; measured with Oracle 23ai on Windows:
   Without that line, e.g. without any `sqlnet.ora`, the logon fails with
   `ORA-01017`.
 - **Wallet** (secure external password store): a wallet holds a user and
-  password for a connect string, created with `mkstore` of an Oracle home:
+  password for a connect string, as described below.
 
-  ```
-  mkstore -wrl C:\oracle\wallet -create
-  mkstore -wrl C:\oracle\wallet -createCredential SALES scott
-  ```
+A wallet is created with `mkstore` of an Oracle home:
 
-  `mkstore` asks for the passwords. The `sqlnet.ora` of the client names the
-  wallet:
+```
+mkstore -wrl C:\oracle\wallet -create
+mkstore -wrl C:\oracle\wallet -createCredential SALES scott
+```
 
-  ```
-  WALLET_LOCATION = (SOURCE = (METHOD = FILE)
-    (METHOD_DATA = (DIRECTORY = C:\oracle\wallet)))
-  SQLNET.WALLET_OVERRIDE = TRUE
-  ```
+`mkstore` asks for the passwords. The `sqlnet.ora` of the client names the
+wallet:
 
-  Then `env:connect("SALES")` logs on as `scott`. The connect string must
-  match the entry, here the net service name `SALES`. With
-  `SQLNET.WALLET_OVERRIDE = TRUE` the operating system logon is no longer
-  used: a connect string without an entry in the wallet fails with
-  `ORA-01017`. The Basic Light package reads such wallets.
+```
+WALLET_LOCATION = (SOURCE = (METHOD = FILE)
+  (METHOD_DATA = (DIRECTORY = C:\oracle\wallet)))
+SQLNET.WALLET_OVERRIDE = TRUE
+```
+
+Then `env:connect("SALES")` logs on as `scott`. The connect string must
+match the entry, here the net service name `SALES`. With
+`SQLNET.WALLET_OVERRIDE = TRUE` the operating system logon is no longer
+used: a connect string without an entry in the wallet fails with
+`ORA-01017`. The Basic Light package reads such wallets.
 
 A user without a password fails with `ORA-01005`, as before.
 
@@ -304,18 +306,15 @@ rules are in the @{02-prepared-statements.md|topic on prepared statements}):
 - **`T.binary`** is bound as `RAW` (`SQLT_BIN`), above 32767 bytes as
   `LONG RAW` (`SQLT_LBI`), without a LOB object. How much Oracle takes
   depends on where the value goes (measured with Oracle 23ai Free,
-  `MAX_STRING_SIZE = STANDARD`):
-    - `INSERT` and `UPDATE` of a `BLOB` column: any size up to 2 GB - 1
-      (the limit of OCI); 64 MB took about 2 seconds.
-    - A `RAW` column: its declared size, at most 2000 bytes with
-      `MAX_STRING_SIZE = STANDARD`; more gives `ORA-12899`.
-    - A PL/SQL variable or an SQL function (e.g. `UTL_RAW.LENGTH(:1)`,
-      `TO_BLOB(:1)`): up to 32767 bytes, more gives `ORA-01460`.
-    - `INSERT ... SELECT :1 FROM dual`: 4001 bytes worked, 40000 gave
-      `ORA-01461`.
-
-  Larger values for PL/SQL or SQL functions need a LOB object, which the
-  driver does not offer.
+  `MAX_STRING_SIZE = STANDARD`): `INSERT` and `UPDATE` of a `BLOB` column
+  take any size up to 2 GB - 1 (the limit of OCI), and 64 MB took about 2
+  seconds; a `RAW` column takes its declared size, at most 2000 bytes with
+  `MAX_STRING_SIZE = STANDARD`, and more gives `ORA-12899`; a PL/SQL
+  variable or an SQL function (e.g. `UTL_RAW.LENGTH(:1)`, `TO_BLOB(:1)`)
+  takes up to 32767 bytes, and more gives `ORA-01460`;
+  `INSERT ... SELECT :1 FROM dual` worked with 4001 bytes and gave
+  `ORA-01461` with 40000. Larger values for PL/SQL or SQL functions need a
+  LOB object, which the driver does not offer.
 - **A string over 32767 bytes for a `JSON` column** fails with `ORA-40441`
   (JSON syntax error) if a placeholder before it in the SQL also gets a
   string over 32767 bytes. What counts is the position of the placeholder
@@ -488,6 +487,9 @@ passed on. Examples:
   returns its row as usual.
 - `ORA-28002`, `ORA-28098`: a password that expires soon; the logon works.
 
+A column value that OCI truncates (`ORA-01406`) is not such a warning:
+`cur:fetch()` returns `nil` and the message.
+
 ## Threads
 
 The driver creates its environments with `OCI_THREADED`. Several Lua states
@@ -520,3 +522,61 @@ These come from Oracle or OCI, not from the driver, and are kept as they are:
 - Oracle keeps a few cursors of its own open in each session (e.g. for
   recursive SQL after the first DDL). Seen in `V$OPEN_CURSOR`, they are not a
   leak of the program.
+
+## Differences from lunarmodules/luasql
+
+Where `luasql.oci8` behaves differently from the same driver of LuaSQL of
+lunarmodules (branch `master`), it is listed here; changes that alter the
+behavior of existing code without an error message come first. The differences
+common to all drivers, among them the handling of errors, are in the
+@{01-introduction.md|introduction}.
+
+### Changes without an error message
+
+- **`conn:close()` rolls back an open transaction**, also when called by the
+  garbage collector or a to-be-closed variable. LuaSQL leaves it to Oracle,
+  which commits it at logoff.
+- **Text is always UTF-8.** The client character set is AL32UTF8, independent
+  of `NLS_LANG`; LuaSQL uses the character set of `NLS_LANG`.
+- **`env:connect` without user and password logs on with external
+  credentials** (the operating system user or a wallet entry) if Oracle Net is
+  set up for it; LuaSQL fails with `ORA-01017` (`OCILogon`). A program whose
+  variables for user and password are both missing therefore connects instead
+  of failing.
+- **The number of rows a statement has changed is an integer** (`1`); LuaSQL
+  returns a float (`1.0`).
+
+### Other changes
+
+- **`conn:execute(sql, ...)` binds further arguments as parameters**; LuaSQL
+  ignores them.
+- **The messages of logon errors come in the language of the client**
+  (`OCISessionBegin`), e.g. German on a German Windows; LuaSQL gives them in
+  English (`OCILogon`). The `ORA-` code is the same.
+
+### Additions
+
+Beyond what the fork adds to all drivers (see the
+@{01-introduction.md|introduction}):
+
+- the options `numbers`, `prefetch`, `lobprefetch` (LOB data with the row, off
+  by default) and `calltimeout` (see Numbers, Large Results and Call Timeout
+  above);
+- data types, also `VECTOR` (see Data Types above);
+- logon with external credentials: operating system, wallet (see Without a
+  Password above);
+- threads (see Threads above).
+
+### Fixes
+
+Among others, these faults of LuaSQL are fixed:
+
+- a temporary LOB leaked per row;
+- a prepared statement executed again read bind memory that was freed;
+- `stmt:reset()` left a cursor on the server;
+- a failed connect kept its environment alive and did not free all it had
+  allocated;
+- two threads could crash the process;
+- a NaN bound as a number stored an invalid `NUMBER`;
+- years before Christ lost their sign;
+- `conn:execute` turned prefetching off.

@@ -4,7 +4,8 @@ The driver `luasql.sqlite3` works with SQLite databases. SQLite has no
 server: a database is a single file, opened directly by the driver, or a
 database in memory. OneLuaPro builds the driver against sqlean, SQLite
 with a bundle of extensions, so their functions are available in SQL as
-well (see sqlean below).
+well (see sqlean below). It has been tested with Lua 5.5 on Windows, built
+against the sqlean of OneLuaPro, and on Linux with SQLite 3.45 and 3.50.
 
 ## Connecting
 
@@ -100,6 +101,9 @@ How SQLite receives the parameters of `stmt:execute` and `conn:execute`
 - **Parameter names** are given with or without a prefix: `id` binds to
   `:id`; `[":id"]`, `["@id"]`, `["$id"]` and `["?3"]` are used as they are.
   Case matters, and `:id`, `@id` and `$id` are three different parameters.
+- **All parameters are checked first**: names, positions and dates of all
+  parameters of an execute are checked before the first one is bound, so an
+  error binds nothing.
 
 ## sqlean
 
@@ -258,3 +262,71 @@ These come from SQLite, not from the driver, and are kept as they are:
   it reads a field of an internal structure of SQLite at a fixed offset; for
   `":memory:"` it returns 0. How these functions behave may still change;
   they are not part of the reference.
+
+## Differences from lunarmodules/luasql
+
+Where `luasql.sqlite3` behaves differently from the same driver of LuaSQL of
+lunarmodules (branch `master`), it is listed here; changes that alter the
+behavior of existing code without an error message come first. The differences
+common to all drivers, among them the handling of errors, are in the
+@{01-introduction.md|introduction}.
+
+### Changes without an error message
+
+- **A wrong number of parameters and an unknown parameter name return `nil`
+  and a message**; LuaSQL raises an error. Code that does not check the result
+  goes on without noticing.
+- **`true` is bound as 1**; LuaSQL binds it as 0.
+- **With autocommit off, statements after an error with which SQLite rolls
+  back the whole transaction** (e.g. `database or disk is full`,
+  `ON CONFLICT ROLLBACK`) **need `conn:commit()`**, and so do statements after
+  a commit that fails for this reason: the driver begins a new transaction.
+  LuaSQL goes on without a transaction, so each following statement is
+  committed at once and cannot be rolled back.
+- **The module `unicode` of sqlean, if the build of sqlean has it, replaces
+  `lower`, `upper`, `LIKE` and the collation `NOCASE`** with versions that
+  know the case of all letters, not only of ASCII. An index with
+  `COLLATE NOCASE` that holds non-ASCII letters and was built without it no
+  longer matches (see sqlean above).
+- **Statements other than `INSERT`, `UPDATE` and `DELETE` return 0**; LuaSQL
+  returns the count of the last `INSERT`, `UPDATE` or `DELETE`.
+
+### Other changes
+
+- **Transactions:** the message of an error with which SQLite rolls back the
+  whole transaction ends with `(LuaSQL: SQLite rolled back the transaction)`.
+- **Transactions:** `conn:rollback()` with autocommit off returns `true` if
+  SQLite has already rolled back; LuaSQL returns `nil` and a message.
+- **Transactions:** `conn:setautocommit(false)` while autocommit is off does
+  nothing and returns `true`; LuaSQL raises an error.
+- **Transactions:** `conn:setautocommit(true)` returns `false` and a message
+  if the rollback fails, and autocommit stays off; LuaSQL ignores the failure.
+- **Positional and named keys in one table of parameters** raise an error;
+  LuaSQL accepts them.
+- **An SQL text without a statement** (`""`, `";"`, a comment) returns 0;
+  LuaSQL returns `nil` and `"not an error"`.
+- **An empty result** closes the cursor at the first `fetch`, which returns
+  `nil`; LuaSQL returns a row of `nil` values and closes the cursor only at
+  the second `fetch`.
+- **`env:close()` with open connections** returns `false` and a message, and a
+  to-be-closed connection or environment with open objects stays open, as with
+  `close`; LuaSQL closes them all the same.
+- **`cur:getcoltypes()`** gives `""` for a column without a declared type;
+  LuaSQL leaves a gap in the list.
+
+### Additions
+
+Beyond what the fork adds to all drivers (see the
+@{01-introduction.md|introduction}):
+
+- the functions of sqlean on every connection (see sqlean above);
+- names of parameters without a prefix (`id` for `:id`) and `?NNN` as a name;
+- dates and times checked against the calendar.
+
+### Fixes
+
+Among others, these faults of LuaSQL are fixed:
+
+- after a failed bind, the error code of SQLite was returned as the number of
+  results;
+- a statement leaked per invalid parameter.

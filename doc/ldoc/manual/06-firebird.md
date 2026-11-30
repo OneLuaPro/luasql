@@ -199,3 +199,89 @@ as they are:
   versions of the driver gave each cursor a name, which cost a call to the
   server per query: about 270 µs per execute of a prepared statement in
   one transaction, 880 µs for `conn:execute` with autocommit on.
+
+## Differences from lunarmodules/luasql
+
+Where `luasql.firebird` behaves differently from the same driver of LuaSQL of
+lunarmodules (branch `master`), it is listed here; changes that alter the
+behavior of existing code without an error message come first. The differences
+common to all drivers, among them the handling of errors, are in the
+@{01-introduction.md|introduction}.
+
+### Changes without an error message
+
+- **A new connection has autocommit on**, as with the other drivers; LuaSQL
+  starts with autocommit off, where nothing is stored without `conn:commit()`.
+- **With autocommit on every statement runs in a transaction of its own** and
+  sees what other connections have committed; the transaction of a query ends
+  when its cursor is closed. With autocommit off the transaction starts with
+  the first statement, and `conn:commit()` and `conn:rollback()` end it; while
+  cursors of it are open they only retain it, so that the cursors stay
+  readable. LuaSQL keeps one transaction for the whole life of a connection
+  (it only retains it at a commit or rollback), so a connection never sees
+  what others commit after it has connected. A statement costs a start and a
+  commit more than before: measured on one machine, a small query takes about
+  twice as long with autocommit on, while nothing changes with autocommit off.
+- **`conn:setautocommit(true)` rolls back pending work**; LuaSQL leaves it
+  pending, and the next statement that changes data commits it.
+- **Text is always UTF-8.** The character set of the connection is UTF8: the
+  server converts the text of all character sets to and from it, and the name
+  of the database, the user name and the password are read as UTF-8. LuaSQL
+  uses the character set NONE: text comes and goes as the bytes that are
+  stored.
+- **A `CHAR(n)` value has n characters**; LuaSQL returns the bytes the client
+  gives, which are n * 4 bytes for a column in UTF8, filled up with spaces.
+- **Dates and times are text in ISO form**, times with four digits of a
+  second, as Firebird writes them itself (`2026-11-14`, `12:34:56.0000`,
+  `2026-11-14 12:34:56.0000`); LuaSQL writes them in the form of the locale of
+  the C library (`%x`, `%X`), without the fraction of a second.
+- **`NUMERIC` and `DECIMAL` with a scale are exact text** (`"12.30"`); LuaSQL
+  returns the integer without its scale (`1230`). With a scale of 0 they are
+  integers as before.
+- **The number of rows a statement has changed is an integer** (`1`); LuaSQL
+  returns a float (`1.0`).
+- **The driver does not set the size of the page cache** (LuaSQL asks for 90
+  pages with every connection, which a server in the mode Classic or
+  SuperClassic follows): the configuration of the server decides.
+
+### Other changes
+
+- **`cur:fetch()` on a closed cursor** raises an error; LuaSQL returns no
+  value. After the last row `fetch` returns `nil` and closes the cursor;
+  LuaSQL returns no value (the same for `local row = cur:fetch()`).
+- **`conn:close()` with open cursors** returns `false` and a message; LuaSQL
+  returns `nil` and a message. A to-be-closed connection or environment with
+  open objects stays open, as with `close`; LuaSQL closes them all the same,
+  and the cursors of such a connection are left on a closed connection.
+- **An error while reading a `BLOB`** returns `nil` and a message; LuaSQL
+  returns what was read so far, or an empty string, without a message.
+- **A column of type `ARRAY`** is `nil` where it is NULL; a value returns
+  `nil` and a message (not supported). LuaSQL gives the client no valid buffer
+  for such a column, so a `fetch` fails or writes to random memory, also where
+  it is NULL.
+- **`BOOLEAN` is read as a boolean**, and `INT128`, `DECFLOAT` and the types
+  `WITH TIME ZONE` as text written by the server; LuaSQL returns the string
+  `"<unsupported data type>"` for them.
+- **`INSERT ... RETURNING` and `EXECUTE PROCEDURE` with output** return a
+  cursor with their one row; with LuaSQL and a current client the `fetch` of
+  that cursor fails (`Cursor is not open`).
+- **`SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT` and
+  `SELECT ... FOR UPDATE` or `WITH LOCK`** are accepted; LuaSQL returns
+  `unsupported SQL statement`. `COMMIT`, `ROLLBACK` and `SET TRANSACTION` by
+  SQL are still refused: the driver holds the transactions.
+- **Statements use the SQL dialect of the database**, and
+  `conn:execute(sql, ...)` binds further arguments as parameters: a program
+  that passes the dialect as third argument, as in LuaSQL, gets `nil` and
+  `LuaSQL: statement has 0 parameters, 1 given`.
+- **The first row of a query is read by the execute**: an error in it (e.g. a
+  division by zero) is the result of `conn:execute`; with LuaSQL it comes from
+  the first `fetch`. Cursors get no name; LuaSQL names each one, which costs a
+  call to the server per query.
+
+### Additions
+
+Beyond what the fork adds to all drivers (see the
+@{01-introduction.md|introduction}):
+
+- long values as temporary `BLOB`s;
+- `luasql._CLIENTVERSION`, the version of the Firebird client library.

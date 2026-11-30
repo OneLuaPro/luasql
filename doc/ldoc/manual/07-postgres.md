@@ -276,3 +276,94 @@ they are:
 
 Most of the time is the round trip to the server. With autocommit off the
 driver sends one `BEGIN` per transaction, not per statement.
+
+## Differences from lunarmodules/luasql
+
+Where `luasql.postgres` behaves differently from the same driver of LuaSQL of
+lunarmodules (branch `master`), it is listed here; changes that alter the
+behavior of existing code without an error message come first. The differences
+common to all drivers, among them the handling of errors, are in the
+@{01-introduction.md|introduction}.
+
+### Changes without an error message
+
+- **Values are read by their type**: `boolean` as a boolean, `smallint`,
+  `integer`, `bigint` and `oid` as integers, `real` and `double precision` as
+  floats (also `NaN` and the infinities), `bytea` as a string of its bytes;
+  LuaSQL returns every value as text (`"42"`, `"t"`, `"\x00ff"`). `numeric`,
+  dates, times and the other types stay text, so `12.30` in a `numeric` column
+  is still the string `"12.30"`.
+- **`conn:commit()` returns `false` and a message when PostgreSQL rolls back
+  instead**, because an error has aborted the transaction; LuaSQL returns
+  `true`, while the changes are lost.
+- **With autocommit off, a transaction begins with the next statement**, also
+  after a `COMMIT` or `ROLLBACK` by SQL; `setautocommit(false)`, `commit` and
+  `rollback` begin none. LuaSQL begins one at once with these three functions,
+  so after a `COMMIT` or `ROLLBACK` by SQL the following statements are
+  committed at once and cannot be rolled back.
+- **`conn:commit()` and `conn:rollback()` with autocommit on return `true`**,
+  and they end a transaction begun by SQL (`BEGIN`); LuaSQL returns `false`
+  and only sends `COMMIT` or `ROLLBACK`.
+- **Text is always UTF-8.** The driver sets `client_encoding` to UTF8, also
+  for a database in another encoding or with `PGCLIENTENCODING` set; LuaSQL
+  uses the default of libpq, the encoding of the database.
+- **Dates and times are text in ISO form** (`2026-11-16`,
+  `2026-11-16 12:30:00.5`): the driver sets `DateStyle` to ISO if the server
+  reports another one (the order of day and month for input stays); LuaSQL
+  returns them in the form of the server's `DateStyle`, e.g. `16.11.2026` with
+  `German`.
+- **The number of rows a statement has changed and `cur:numrows()` are
+  integers** (`1`); LuaSQL returns floats (`1.0`).
+
+### Other changes
+
+- **`conn:close()` with open cursors and `env:close()` with open connections**
+  return `false` and a message, and a to-be-closed connection or environment
+  with open objects stays open, as with `close`; LuaSQL closes them all the
+  same. `conn:close()` with an open transaction leaves it to the server, which
+  rolls it back, as in LuaSQL.
+- **Transactions:** `conn:commit()`, `conn:rollback()` and
+  `conn:setautocommit(true)` return `false` and a message if the server fails
+  them; LuaSQL ignores the failure. If `setautocommit(true)` cannot roll back,
+  autocommit stays off.
+- **Transactions:** after a lost connection, `conn:rollback()` and
+  `conn:setautocommit(true)` return `true` (the server rolls back the
+  transaction of a lost connection), `conn:commit()` returns `false` and a
+  message.
+- **An SQL text without a statement** (`""`, `";"`) returns 0; LuaSQL returns
+  `nil` and a message without the error.
+- **`COPY ... FROM STDIN` and `COPY ... TO STDOUT`** return `nil` and
+  `LuaSQL: COPY FROM STDIN is not supported` (or `TO STDOUT`); the driver ends
+  the COPY, so the connection stays usable. LuaSQL returns `nil` and a message
+  without the error.
+- **`cur:getcoltypes()`** needs no query for the built-in types; the names of
+  other types are read with one query per cursor and kept by the connection.
+  In a transaction aborted by an error it returns `nil` and a message for a
+  type not known yet; LuaSQL runs one query per column and gives `"undefined"`
+  then. A `varchar` without a length is `"varchar"`; LuaSQL gives
+  `"varchar (-5)"`.
+- **Messages of the server** end without the line end of libpq.
+- **Asynchronous queries** (`send_query`, `poll`, `get_result`, `getfd`): the
+  connection stays in the blocking mode of libpq; LuaSQL switches it to the
+  non-blocking mode at the connect and back and forth with `execute` and
+  `send_query`.
+- **Asynchronous queries:** `send_query` returns `true`; LuaSQL returns `true`
+  and the state of the sending.
+- **Asynchronous queries:** while a query of `send_query` has results that
+  were not read with `get_result` (until it returns `nil`), `execute` and
+  `send_query` raise an error, and `commit`, `rollback` and
+  `setautocommit(true)` return `false` and a message; with LuaSQL libpq
+  refuses the second `send_query`, and `execute` waits for the results and
+  drops them.
+- **Asynchronous queries:** with autocommit off `send_query` begins a
+  transaction, as `execute` does.
+- **`conn:execute(sql, ...)` binds further arguments as parameters**; LuaSQL
+  ignores them. With parameters the text holds one statement.
+
+### Additions
+
+Beyond what the fork adds to all drivers (see the
+@{01-introduction.md|introduction}):
+
+- `luasql._CLIENTVERSION`, the version of libpq loaded (e.g. `"18.7"`; LuaSQL
+  means to set it but never does).

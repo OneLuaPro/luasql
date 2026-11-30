@@ -76,6 +76,14 @@ body {
     border-left: none;
 }
 
+/* paragraphs and list items in the same size as the body text (the style
+   "pale" gives p 0.95em and a line height of 1.2em, list items the size of
+   the body) */
+#content p, #content li {
+    font-size: 1em;
+    line-height: 1.5;
+}
+
 /* typography */
 h1, h2, h3, h4 {
     margin-top: 24px;
@@ -125,10 +133,11 @@ pre code, pre tt {
     font-size: 100%;
 }
 
-/* tables of the manual, as on GitHub */
+/* tables of the manual, as on GitHub, over the whole width of the text */
 #content table {
     border-collapse: collapse;
     margin: 16px 0;
+    width: 100%;
 }
 
 #content table th,

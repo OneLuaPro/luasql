@@ -272,3 +272,85 @@ One call through luacom costs about 1.5 µs.
   `commit` fails, then psqlODBC reports success (section Lost Connection).
 - `luasql._CLIENTVERSION` is the version of ADO in its own form, e.g.
   `"10.0"`.
+
+## Differences from lunarmodules/luasql
+
+Where `luasql.ado` behaves differently from the same driver of LuaSQL of
+lunarmodules (branch `master`), it is listed here; changes that alter the
+behavior of existing code without an error message come first. The differences
+common to all drivers, among them the handling of errors, are in the
+@{01-introduction.md|introduction}.
+
+### Changes without an error message
+
+- **`conn:setautocommit(true)` rolls back an open transaction**, as the other
+  drivers do; LuaSQL commits it.
+- **Values are read by the type of the column** (`Field.Type`): `NUMERIC`,
+  `DECIMAL` and `CURRENCY` as exact text (`"12.30"`), `BIGINT` as an exact
+  integer, an unsigned `BIGINT` above 2^63 - 1 as text, an unsigned `INT` as
+  an integer, dates and times as text in ISO form by their type (`2026-11-25`,
+  `12:34:56`, `2026-11-25 12:34:56.789`); LuaSQL leaves the conversion to
+  luacom, which gives `NUMERIC` and `BIGINT` as floats (a large value loses
+  digits) and dates and times in the form of the user's locale (e.g.
+  `25.11.2026 12:34:56`).
+
+### Other changes
+
+- **Transactions:** with autocommit on the driver uses the autocommit of ADO:
+  no transaction is open, the provider commits every statement. LuaSQL begins
+  a transaction at the connect also with autocommit on and calls `CommitTrans`
+  and `BeginTrans` after every `execute`, two calls more per statement.
+- **Transactions:** with autocommit off a transaction is always open:
+  `setautocommit(false)` begins it, and ADO begins the next one at every
+  `commit` and `rollback` (`adXactCommitRetaining`, `adXactAbortRetaining`).
+- **Transactions:** `commit` and `rollback` with autocommit on return `true`
+  without calling ADO; `setautocommit` with the mode the connection has
+  returns `true` and does nothing; LuaSQL commits or rolls back its own
+  transaction and begins the next one.
+- **Transactions:** `conn:setautocommit(true)` returns `false` and a message
+  if the rollback fails, and autocommit stays off.
+- **Closing:** `close` of a closed object, `env:close()` with open connections
+  and `conn:close()` with open cursors return `false` and a message; LuaSQL
+  returns `false` alone.
+- **Closing:** `conn:close()` rolls back an open transaction and then closes.
+  If ADO still refuses to close (after a lost connection, MariaDB
+  Connector/ODBC cannot end the transaction), `close` returns `true`, the
+  connection counts as closed and the garbage collector releases it; LuaSQL
+  raises the error of ADO and leaves the environment with a connection it can
+  never close.
+- **Closing:** the garbage collector closes a cursor or a connection nobody
+  keeps (a connection only without open cursors; a cursor keeps its
+  connection, a connection its environment); LuaSQL keeps every open cursor
+  and connection in a table of its parent, so a forgotten cursor keeps
+  `conn:close()` and `env:close()` from ever succeeding.
+- **A closed object raises an error that starts with `LuaSQL:`** (e.g.
+  `LuaSQL: connection is closed`), without a position; LuaSQL raises
+  `Connection closed` with the position in `ado.lua`.
+- **`conn:execute` with an SQL that is not a string raises an error**; LuaSQL
+  sends a number as text and returns the error of ADO for `nil`.
+- **`conn:execute` with further arguments raises an error** (`LuaSQL:
+  luasql.ado binds no parameters (conn:execute takes the SQL text
+  only)`), also for `nil`; LuaSQL ignores them.
+- **Messages come from the error records of ADO** (`Connection.Errors`),
+  several records joined by one line end; ADO's own errors, which have no
+  record, give the text of ADO. LuaSQL returns the text of luacom with its
+  prefix `COM exception:(<file>,<line>):`.
+- **The driver needs `luacom.config.abort_on_error = true`** (the default of
+  luacom): with `false` every function that calls COM raises an error. With
+  LuaSQL a failing call then returns no value and counts as a success, so a
+  syntax error gave 0, and with autocommit on the driver committed.
+- **`cur:fetch()` after the last row closes the cursor and returns `nil`**;
+  LuaSQL returns `nil` and `"End of cursor reached"` and leaves the cursor
+  open.
+- **The module returns its table** (`local luasql = require "luasql.ado"`) and
+  sets no global `luasql`; LuaSQL sets the global and returns no table.
+- **Rows are read faster**: the cursor reads the field objects of ADO once;
+  LuaSQL asks ADO for every field of every row anew.
+
+### Additions
+
+The driver has no prepared statements and binds no parameters. It adds:
+
+- `luasql._CLIENTVERSION`, the version of ADO in the form ADO gives it (e.g.
+  `"10.0"`);
+- objects for to-be-closed variables and with `tostring`.
