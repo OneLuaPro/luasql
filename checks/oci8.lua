@@ -1196,6 +1196,35 @@ END;]])
   drop("lt_oci8_vec")
 end
 
+-- a flexible column with rows of different formats and dimensions
+drop("lt_oci8_vmix")
+local rvm, evm = exec("CREATE TABLE lt_oci8_vmix (id NUMBER, v VECTOR)")
+if not rvm then
+  info("VECTOR mixed formats", "skipped: " .. tostring(evm):gsub("\n.*", ""))
+else
+  exec("INSERT INTO lt_oci8_vmix VALUES (1, TO_VECTOR('[1,-2,3]', 3, INT8))")
+  exec("INSERT INTO lt_oci8_vmix VALUES (2, TO_VECTOR('[0.1,-2.5e-300]', 2, FLOAT64))")
+  exec("INSERT INTO lt_oci8_vmix VALUES (3, TO_VECTOR('[1.5,2,3,4]', 4, FLOAT32))")
+  exec("INSERT INTO lt_oci8_vmix VALUES (4, TO_VECTOR('[255,1]', 16, BINARY))")
+  exec("INSERT INTO lt_oci8_vmix VALUES (5, NULL)")
+  local cm, em = exec("SELECT id, v, VECTOR_SERIALIZE(v RETURNING CLOB),"
+    .. " VECTOR_DIMENSION_FORMAT(v) FROM lt_oci8_vmix ORDER BY id")
+  local same, formats, nrows = true, {}, 0
+  if cm then
+    local id, a, b, f = cm:fetch()
+    while id do
+      nrows = nrows + 1
+      if a ~= b then same = false end
+      formats[#formats + 1] = tostring(f)
+      id, a, b, f = cm:fetch()
+    end
+  end
+  check("VECTOR mixed formats in one column as VECTOR_SERIALIZE writes them",
+    cm ~= nil and nrows == 5 and same, em or table.concat(formats, ","))
+  info("VECTOR mixed formats", table.concat(formats, ","))
+  drop("lt_oci8_vmix")
+end
+
 print("-- BOOLEAN parameters")
 drop("lt_oci8_bool")
 exec("CREATE TABLE lt_oci8_bool (id NUMBER, b BOOLEAN, n NUMBER, s VARCHAR2(5))")
@@ -1266,6 +1295,144 @@ do
     check("second connection for calltimeout", false)
   end
 end
+
+print("-- lobprefetch")
+check("lobprefetch defaults to 0", conn:getoption("lobprefetch") == 0)
+check("lobprefetch is an integer", math.type(conn:getoption("lobprefetch")) == "integer")
+for _, badlp in ipairs{ -1, 1.5, 2^31, "100", 0/0 } do
+  local pr, pm = pcall(conn.setoption, conn, "lobprefetch", badlp)
+  check("lobprefetch rejects " .. type(badlp) .. " " .. tostring(badlp),
+    not pr and tostring(pm):find("invalid value") ~= nil, pm)
+end
+check("invalid lobprefetch keeps the value", conn:getoption("lobprefetch") == 0)
+check("lobprefetch accepts 2147483647",
+  conn:setoption("lobprefetch", 2147483647) == true
+  and conn:getoption("lobprefetch") == 2147483647)
+-- every setting reads the same values: text with umlauts and emojis
+-- across the size (5000 UTF-16 units), NCLOB, BLOB, JSON, empty and NULL
+drop("lt_oci8_lp")
+assert(exec("CREATE TABLE lt_oci8_lp (id NUMBER, c CLOB, n NCLOB, b BLOB, j JSON)"))
+local lp_text = string.rep("a\195\164\240\159\152\128", 1250)   -- 5000 UTF-16 units
+local lp_short = "kurz \195\164"
+local lp_bin = string.rep("\0\255\127A", 10000)                  -- 40000 bytes
+local lp_json = '{"t":"' .. string.rep("x", 8000) .. '"}'
+local lpins = assert(conn:prepare("INSERT INTO lt_oci8_lp VALUES (:1, :2, :3, :4, :5)"))
+assert(lpins:execute(1, lp_text, lp_text, {lp_bin, T.binary}, lp_json))
+assert(lpins:execute(2, lp_short, lp_short, {"\1\2", T.binary}, '{"a":1}'))
+assert(lpins:execute(3, nil, nil, nil, nil))
+lpins:close()
+assert(exec("INSERT INTO lt_oci8_lp VALUES (4, EMPTY_CLOB(), EMPTY_CLOB(), EMPTY_BLOB(), NULL)"))
+local lp_want = {
+  {lp_text, lp_text, lp_bin, lp_json},
+  {lp_short, lp_short, "\1\2", '{"a":1}'},
+  {nil, nil, nil, nil},
+  {"", "", "", nil},
+}
+for _, size in ipairs{ 0, 10, 4000, 32767 } do
+  check("setoption lobprefetch=" .. size,
+    conn:setoption("lobprefetch", size) == true and conn:getoption("lobprefetch") == size)
+  local goodlp, rows = true, 0
+  local clp = exec("SELECT id, c, n, b, j FROM lt_oci8_lp ORDER BY id")
+  if clp then
+    local row = clp:fetch({}, "n")
+    while row do
+      rows = rows + 1
+      local w = lp_want[rows]
+      for k = 1, 4 do
+        if row[k + 1] ~= w[k] then goodlp = false end
+      end
+      row = clp:fetch(row, "n")
+    end
+  end
+  check("lobprefetch " .. size .. ": CLOB, NCLOB, BLOB, JSON read the same", rows == 4 and goodlp)
+  local slp = assert(conn:prepare("SELECT c FROM lt_oci8_lp WHERE id = :1"))
+  local cslp = slp:execute(1)
+  local vs = cslp and cslp:fetch()
+  if cslp then cslp:close() end
+  check("lobprefetch " .. size .. ": the same through a prepared statement", vs == lp_text)
+  slp:close()
+end
+drop("lt_oci8_lp")
+-- in a block of its own: the main chunk is near the limit of 200 locals
+do
+  -- text outside the BMP longer than the size: 20000 emojis (40000 UTF-16
+  -- units), pairs on odd and on even units
+  local emoji = "\240\159\152\128"
+  local lp_odd = string.rep(emoji, 20000)
+  local lp_even = "a" .. lp_odd
+  -- JSON is read as BLOB (UTF-8 bytes): whole with every setting, also
+  -- longer than the 32768 UTF-16 units OCI sends with a JSON row itself
+  drop("lt_oci8_lpj")
+  assert(exec("CREATE TABLE lt_oci8_lpj (id NUMBER, c CLOB, j JSON)"))
+  -- the long JSON first in the SQL (ORA-40441 otherwise, see below)
+  assert(conn:execute("INSERT INTO lt_oci8_lpj (id, j, c) VALUES (1, :1, :2)",
+    '{"s":"' .. lp_odd .. '"}', lp_odd))
+  assert(conn:execute("INSERT INTO lt_oci8_lpj (id, j, c) VALUES (2, :1, :2)",
+    '{"s":"' .. lp_even .. '"}', lp_even))
+  local function lpj_read(col, id)
+    local cj, ej = conn:execute("SELECT " .. col .. " FROM lt_oci8_lpj WHERE id = :1", id)
+    if not cj then return nil, ej end
+    local val, ferr = cj:fetch()
+    cj:close()
+    return val, ferr
+  end
+  for _, size in ipairs{ 0, 11, 32767 } do
+    assert(conn:setoption("lobprefetch", size))
+    for id, txt in ipairs{ lp_odd, lp_even } do
+      local val, ej = lpj_read("j", id)
+      check(string.format("lobprefetch %d: JSON of 20000 emojis (%s) read whole",
+        size, id == 1 and "odd" or "even"), val == '{"s":"' .. txt .. '"}',
+        ej or (val and #val .. " bytes"))
+    end
+  end
+  -- the defect of OCI that keeps the option off by default: a CLOB longer
+  -- than the size whose prefetched part ends inside a surrogate pair fails
+  -- with ORA-22831 (client 23.26); if this check fails because the value is
+  -- read whole, OCI is fixed
+  assert(conn:setoption("lobprefetch", 11))
+  local vd, ed = lpj_read("c", 1)
+  check("lobprefetch 11: CLOB with a pair on units 11-12 gives ORA-22831 (OCI defect)",
+    vd == nil and tostring(ed):find("ORA%-22831") ~= nil, ed or (vd and #vd .. " bytes"))
+  assert(conn:setoption("lobprefetch", 0))
+  vd, ed = lpj_read("c", 1)
+  check("lobprefetch 0: the same CLOB read whole", vd == lp_odd, ed)
+  check("back to 0", conn:getoption("lobprefetch") == 0)
+  drop("lt_oci8_lpj")
+  -- a string over 32767 bytes for a JSON column after another one in the
+  -- SQL fails with ORA-40441 (server 26ai Free 23.26.3); with the JSON
+  -- column first all values are stored
+  drop("lt_oci8_lj")
+end
+assert(exec("CREATE TABLE lt_oci8_lj (id NUMBER, c CLOB, n NCLOB, j JSON)"))
+local lj_c = string.rep("c\195\164", 20000)                -- 60000 bytes
+local lj_n = string.rep("n\226\130\172", 10000)           -- 40000 bytes
+local lj_j = '{"v":"' .. string.rep("j\195\188", 20000) .. '"}'
+local rlj, elj = conn:execute("INSERT INTO lt_oci8_lj (id, c, n, j) VALUES (1, :1, :2, :3)",
+  lj_c, lj_n, lj_j)
+check("long JSON after long CLOB and NCLOB in the SQL gives ORA-40441",
+  not rlj and tostring(elj):find("ORA%-40441") ~= nil, elj or tostring(rlj))
+rlj, elj = conn:execute("INSERT INTO lt_oci8_lj (id, j, c, n) VALUES (2, :1, :2, :3)",
+  lj_j, lj_c, lj_n)
+check("long JSON first in the SQL: INSERT works", rlj == 1, elj)
+local clj = conn:execute("SELECT c, n, j FROM lt_oci8_lj WHERE id = 2")
+local gc, gn, gj
+if clj then
+  gc, gn, gj = clj:fetch()
+  clj:close()
+end
+check("long JSON first in the SQL: all three values stored",
+  gc == lj_c and gn == lj_n and gj == lj_j)
+drop("lt_oci8_lj")
+-- the way out in SQL: at most 4000 bytes, an error rather than a cut
+-- 2000 euro signs (6000 bytes) as a CLOB
+local euro2000 = "TO_CLOB(RPAD(UNISTR('\\20AC'), 1000, UNISTR('\\20AC')))"
+  .. " || TO_CLOB(RPAD(UNISTR('\\20AC'), 1000, UNISTR('\\20AC')))"
+ok, v, e = fetch1("SELECT LENGTHB(DBMS_LOB.SUBSTR(" .. euro2000 .. ", 1333)) FROM dual")
+check("DBMS_LOB.SUBSTR(c, 1333) of euro signs fits 4000 bytes", ok and tonumber(v) == 3999,
+  e or tostring(v))
+ok, v = fetch1("SELECT LENGTHB(DBMS_LOB.SUBSTR(" .. euro2000 .. ", 1334)) FROM dual")
+check("DBMS_LOB.SUBSTR(c, 1334) of euro signs gives ORA-06502",
+  not ok and tostring(v):find("ORA%-06502") ~= nil, tostring(v))
 
 print("-- logon without a password, proxy")
 do

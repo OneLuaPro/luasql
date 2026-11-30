@@ -141,6 +141,62 @@ return {
       .. " JOIN v$statname n ON n.statistic# = s.statistic#"
       .. " WHERE n.name = 'SQL*Net roundtrips to/from client'"
       .. " AND s.sid = %d",
+   -- Integer options of luasql.oci8 (prefetch, optionValues). The valid
+   -- values of calltimeout stop no call between set and restore.
+   integerOptions = {
+      prefetch = { valid = { 0, 1, 100, 1000, 1000000, 2147483647 },
+                   invalid = { -1, 1.5, "100", 0 / 0, math.huge,
+                               2147483648, 4294967295 } },
+      lobprefetch = { valid = { 0, 10, 32767, 2147483647 },
+                      invalid = { -1, 1.5, 2 ^ 31, "100", 0 / 0 } },
+      calltimeout = { valid = { 0, 60000, 4294967295 },
+                      invalid = { -1, 1.5, 4294967296, "x" } },
+   },
+   -- LOB prefetch of luasql.oci8 (prefetch, lobPrefetchValues and
+   -- lobStmtTakesValue): the data of a CLOB, NCLOB, JSON or BLOB value
+   -- that comes with its row, UTF-16 units for CLOB and NCLOB, bytes
+   -- for BLOB and JSON (read as BLOB). Off by default (0) because of
+   -- the defect of OCI below; 32767 switches it on for the checks.
+   lobPrefetchOption = "lobprefetch",
+   lobPrefetchOnSize = 32767,
+   -- ORA-22831: a CLOB or NCLOB longer than the size fails if the part
+   -- sent with the row ends inside a surrogate pair (client 23.26, also
+   -- in SQL*Plus with SET LOBPREFETCH; found in the stress test on
+   -- 29 November 2026).
+   lobPrefetchReadLimit = {
+      error = "ORA%-22831",
+      reason = "defect of OCI: a CLOB or NCLOB longer than the size"
+         .. " fails if the part sent with the row ends inside a"
+         .. " surrogate pair",
+   },
+   lobPrefetchTableCreate = "CREATE TABLE luastress_lobpf (id NUMBER,"
+      .. " c CLOB, n NCLOB, b BLOB, j JSON)",
+   lobPrefetchTableDrop = "DROP TABLE IF EXISTS luastress_lobpf PURGE",
+   lobPrefetchInsert = "INSERT INTO luastress_lobpf VALUES"
+      .. " (:1, :2, :3, :4, :5)",
+   lobPrefetchSelect = "SELECT %s FROM luastress_lobpf"
+      .. " WHERE id BETWEEN :1 AND :2 ORDER BY id",
+   -- A bound "" is NULL in Oracle; empty LOBs need EMPTY_CLOB/EMPTY_BLOB.
+   lobPrefetchEmptyInsert = "INSERT INTO luastress_lobpf VALUES"
+      .. " (:1, EMPTY_CLOB(), EMPTY_CLOB(), EMPTY_BLOB(), NULL)",
+   lobPrefetchTempQuery = "SELECT RPAD(TO_CLOB('x'), 100, 'x')"
+      .. " FROM dual CONNECT BY level <= :1",
+   -- Round trips per row, measured by luasql-devel-oci8 (2000 rows,
+   -- 29 November 2026): a CLOB from a table 2 with lobprefetch 0, 1
+   -- with 32767; a temporary CLOB made in the query 3 and 2 (the third
+   -- presumably releases the temporary LOB; not measured). Small JSON
+   -- (38 characters) and a CLOB of 100 characters, 200 rows, Patch #1
+   -- v3 (JSON read as BLOB), probe of 30 November 2026: JSON 1.01 per
+   -- row with 0 and with 32767 (OCI sends it with the row anyway), 3.02
+   -- with 10 (it no longer comes with the row and is read as a LOB);
+   -- CLOB 2.02 with 0 and with 10, 1.01 with 32767. The room takes the
+   -- round trips of the execute itself.
+   lobPrefetchRoundTrips = {
+      rows = 200,
+      clob = { off = { 1.8, 2.3 }, on = { 0.9, 1.3 } },
+      temp = { off = { 2.8, 3.3 }, on = { 1.8, 2.3 } },
+      json = { off = { 0.9, 1.3 }, on = { 0.9, 1.3 }, overSize = 2.1 },
+   },
    -- Fixed result types: a bind of another type is converted by the
    -- server instead of changing the type of the result column.
    bindNumberQuery = "SELECT CAST(:1 AS NUMBER) FROM dual",

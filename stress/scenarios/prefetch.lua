@@ -1,14 +1,20 @@
 -- scenarios/prefetch.lua
 -- Checks the connection option "prefetch": the number of rows the
--- client library fetches ahead in one round trip. A wrong prefetch
+-- client library fetches ahead in one round trip; with the backend
+-- also the other integer options of the driver (optionValues) and the
+-- option for the LOB data that comes with each row (lobPrefetchValues,
+-- lobStmtTakesValue). A wrong prefetch
 -- shows as rows that are lost or come twice at the border of a block,
 -- as buffers or temporary LOBs that stay when a cursor is closed in the
 -- middle of a block, or as a value that reaches the wrong query.
 --
 -- Cases, each runs once:
---   optionValues     the value read is an integer; valid values can be
---                    set and read back; invalid ones raise an error of
---                    LuaSQL and keep the old value
+--   optionValues     for every integer option (backend.integerOptions,
+--                    else prefetch with the values of this file): the
+--                    value read is an integer; valid values can be set
+--                    and read back; invalid ones raise an error of
+--                    LuaSQL and keep the old value; the old value is
+--                    restored
 --   rowsExecute      a large result through conn:execute with every
 --                    value of prefetchValues: every row exactly once,
 --                    in order
@@ -32,6 +38,32 @@
 --   lobRows          CLOB and BLOB rows with every value, read to the
 --                    end and closed in the middle of a block; no
 --                    temporary LOB stays
+--   lobPrefetchValues
+--                    a table of the backend with a CLOB, an NCLOB, a
+--                    BLOB and a JSON column: small values, values of 10
+--                    and 12 UTF-16 units (characters outside the BMP
+--                    count two), large values, empty and NULL, read
+--                    with the LOB option at 0, 10, the value that
+--                    switches it on and its default, by conn:execute and
+--                    by a prepared statement; two rows of JSON with
+--                    40000 units outside the BMP (c, n, b NULL), read
+--                    through j with 0, 10, 11 and the value that
+--                    switches it on: every value as written, no
+--                    temporary LOB left; a read that fails with the
+--                    error of backend.lobPrefetchReadLimit is a limit;
+--                    with the admin connection and
+--                    backend.lobPrefetchRoundTrips also the round trips
+--                    of small CLOBs, of temporary CLOBs made in the
+--                    query (lobPrefetchTempQuery) and, if the thresholds
+--                    have it, of JSON, each with the option at 0 and
+--                    switched on (without such a value: at 0 only, with
+--                    a note)
+--   lobStmtTakesValue
+--                    one prepared statement over small CLOBs, executed
+--                    with the LOB option at 0, switched on and 0: the
+--                    round trips of each execute follow the value at
+--                    that execute; skipped without a value that
+--                    switches it on
 --
 -- Which value a query uses is seen in the round trips of the test
 -- session (backend.roundTripQuery, read on the admin connection): with
@@ -48,6 +80,34 @@
 -- The value of the test connection is restored after each case and
 -- phase. Skipped if the driver has no option "prefetch"; cases and
 -- phases with a prepared statement are skipped without conn:prepare.
+--
+-- Backend keys of the integer options: integerOptions = { [<option>] =
+-- { valid = { ... }, invalid = { ... } }, ... }, all options to check,
+-- prefetch included. The valid values must not stop a call between the
+-- set and the restore (e.g. a call time limit of 60000 ms, never a few
+-- ms).
+--
+-- Backend keys of the LOB option: lobPrefetchOption (its name, e.g.
+-- "lobprefetch"); lobPrefetchOnSize (optional: the value that switches
+-- it on, larger than the values of the round trip rows; without the key
+-- the default of the driver if it is above 0); lobPrefetchTableCreate,
+-- lobPrefetchTableDrop (columns id, c a CLOB, n an NCLOB, b a BLOB, j
+-- JSON);
+-- lobPrefetchInsert (id :1, c :2, n :3, b :4, j :5); lobPrefetchSelect
+-- (%s the columns, rows with id from :1 to :2, by id);
+-- lobPrefetchEmptyInsert (optional, id :1: empty c, n and b, NULL j);
+-- lobPrefetchTempQuery (optional: :1 rows of a temporary CLOB made in
+-- the query); lobPrefetchReadLimit (optional: { error = <Lua pattern>,
+-- reason = <text> }, a read of the values that fails with this error is
+-- a known limitation of the client library); lobPrefetchRoundTrips
+-- (optional: rows = n, and per kind
+-- the round trips per row as { least, most }: clob = { off = ..., on =
+-- ... }, temp = { off = ..., on = ... }, json = { off = ..., on = ...,
+-- overSize = <most more per row with the option below the JSON size
+-- than with 0> }; temp and json may be missing; off is the option at 0,
+-- on switched on). The rows with long JSON bind c, n and b as NULL and
+-- j last, as one long string for a JSON column after another one fails
+-- in some DBMS (Oracle ORA-40441).
 
 local dbutil = require("dbutil")
 local phases = require("phases")
@@ -107,6 +167,14 @@ local maxFastTrips = 5
 local lobRows = 250
 local lobRowSize = 8
 local lobCloseAfter = 150
+
+-- LOB option: the small value used to cross it in lobPrefetchValues
+-- (10 units); the values for the long JSON rows, which also read their
+-- pairs from an odd and an even unit; the first id of the round trip
+-- rows.
+local lobSmallSize = 10
+local lobJsonSizes = { 0, 10, 11 }
+local lobFirstTripId = 1001
 
 -- Phases: rows per query and the values used in turn.
 local phaseRows = 200
@@ -251,31 +319,66 @@ local function trimmed(err)
    return (tostring(err):gsub("%s+$", ""))
 end
 
--- Cases. Each returns nothing for a pass, or "limit" and the reason;
--- raises an error on failure.
+-- Cases. Each returns nothing for a pass, "note" and a text for a pass
+-- with a note, or "limit" and the reason; raises an error on failure.
+
+-- The integer options and their values: backend.integerOptions, else
+-- prefetch with the values of this file.
+local function integerOptions(ctx)
+   return ctx.backend.integerOptions or {
+      prefetch = { valid = { 0, 1, 100, 1000, 1000000, maxPrefetch },
+                   invalid = invalidValues },
+   }
+end
+
+-- Sets option name of conn, raises an error if it fails.
+local function setOption(conn, name, value)
+   local ok, err = conn:setoption(name, value)
+   check(ok, err, string.format("setoption %s %s", name, tostring(value)))
+end
+
+-- The checks of optionValues for one option; the old value is set again
+-- at the end, also after a failure.
+local function checkIntegerOption(conn, name, spec)
+   local old = conn:getoption(name)
+   expect(math.type(old) == "integer" and old >= 0,
+          "value read is " .. tostring(old) .. ", not an integer >= 0")
+   local ok, err = pcall(function()
+      for _, valid in ipairs(spec.valid or {}) do
+         setOption(conn, name, valid)
+         local value = conn:getoption(name)
+         expect(value == valid and math.type(value) == "integer",
+                string.format("set %d, read %s", valid, tostring(value)))
+      end
+      setOption(conn, name, old)
+      for _, invalid in ipairs(spec.invalid or {}) do
+         local what = string.format("%s %s", type(invalid),
+                                    tostring(invalid))
+         local accepted, raised = pcall(conn.setoption, conn, name, invalid)
+         expect(not accepted, what .. ": accepted")
+         expect(tostring(raised):find("LuaSQL:", 1, true),
+                what .. ": raised an error without \"LuaSQL:\": "
+                   .. tostring(raised))
+         expect(conn:getoption(name) == old,
+                what .. ": value changed to "
+                   .. tostring(conn:getoption(name)))
+      end
+   end)
+   setOption(conn, name, old)
+   expect(ok, tostring(err))
+end
 
 local function optionValuesCase(ctx)
-   local conn = ctx.testConn
-   local value = conn:getoption("prefetch")
-   expect(math.type(value) == "integer" and value >= 0,
-          "value read is " .. tostring(value) .. ", not an integer >= 0")
-   for _, valid in ipairs({ 0, 1, 100, 1000, 1000000, maxPrefetch }) do
-      setPrefetch(conn, valid)
-      value = conn:getoption("prefetch")
-      expect(value == valid and math.type(value) == "integer",
-             string.format("set %d, read %s", valid, tostring(value)))
+   local options = integerOptions(ctx)
+   local names = {}
+   for name in pairs(options) do
+      names[#names + 1] = name
    end
-   setPrefetch(conn, 100)
-   for _, invalid in ipairs(invalidValues) do
-      local what = string.format("%s %s", type(invalid), tostring(invalid))
-      local ok, err = pcall(conn.setoption, conn, "prefetch", invalid)
-      expect(not ok, what .. ": accepted")
-      expect(tostring(err):find("LuaSQL:", 1, true),
-             what .. ": raised an error without \"LuaSQL:\": "
-                .. tostring(err))
-      expect(conn:getoption("prefetch") == 100,
-             what .. ": value changed to "
-                .. tostring(conn:getoption("prefetch")))
+   table.sort(names)
+   for _, name in ipairs(names) do
+      local ok, err = pcall(checkIntegerOption, ctx.testConn, name,
+                            options[name])
+      expect(ok, string.format("option %s: %s", name, tostring(err)))
    end
 end
 
@@ -475,6 +578,390 @@ local function lobRowsCase(ctx)
    end
 end
 
+-- Cases of the LOB option.
+
+-- A character outside the BMP: 4 bytes in UTF-8, 2 UTF-16 units.
+local emoji = "\240\159\152\128"
+
+-- The value rows of lobPrefetchValues: id and the values of c, n, b, j
+-- (nil for NULL). Rows 2 and 3 lie at and above lobSmallSize units;
+-- row 4 has 5000 units in 8750 bytes of text and 40000 bytes.
+local lobValueRows = {
+   { id = 1, c = "short \195\164", n = "short \195\164", b = "\1\2",
+     j = '{"a":1}' },
+   { id = 2, c = string.rep(emoji, 5), n = string.rep(emoji, 5),
+     b = string.rep("\171", 10), j = '{"a":12345}' },
+   { id = 3, c = string.rep(emoji, 6), n = string.rep(emoji, 6),
+     b = string.rep("\171", 11), j = '{"t":"' .. string.rep("x", 20) .. '"}' },
+   { id = 4, c = string.rep("a\195\164" .. emoji, 1250),
+     n = string.rep("a\195\164" .. emoji, 1250),
+     b = string.rep("\0\255\127A", 10000),
+     j = '{"t":"' .. string.rep("x", 8000) .. '"}' },
+   { id = 5 },
+}
+-- The row of backend.lobPrefetchEmptyInsert.
+local lobEmptyRow = { id = 6, c = "", n = "", b = "" }
+
+-- Rows of JSON only: 20000 characters outside the BMP (40000 units,
+-- 80008 and 80009 bytes), the pairs on odd and on even units. The text
+-- is bound, not made on the server.
+local lobJsonRows = {
+   { id = 7, j = '{"s":"' .. string.rep(emoji, 20000) .. '"}' },
+   { id = 8, j = '{"s":"a' .. string.rep(emoji, 20000) .. '"}' },
+}
+
+-- The rows of the round trip checks: a CLOB of 100 characters, JSON of
+-- 38 units (above lobSmallSize, below any default).
+local lobTripClob = string.rep("x", 100)
+local lobTripJson = '{"t":"' .. string.rep("y", 30) .. '"}'
+
+local lobColumns = { "c", "n", "b", "j" }
+
+-- Value of a LOB column for a parameter: the type for binary data,
+-- NULL with its type.
+local function lobParam(types, column, value)
+   if value == nil then
+      return types.null
+   end
+   if column == "b" then
+      return { value, types.binary }
+   end
+   return value
+end
+
+local function insertLobRow(ctx, stmt, row)
+   local t = ctx.types
+   local params = { { row.id, t.int } }
+   for _, column in ipairs(lobColumns) do
+      params[#params + 1] = lobParam(t, column, row[column])
+   end
+   check(stmt:execute(params), nil, "insert row " .. row.id)
+end
+
+-- Creates the table of the LOB cases (drops remains first), fills it,
+-- runs fn and drops the table, also after a failure. The tripCount
+-- rows of the round trip checks get the ids lobFirstTripId ...
+local function withLobTable(ctx, tripCount, fn)
+   local conn, backend = ctx.testConn, ctx.backend
+   pcall(conn.execute, conn, backend.lobPrefetchTableDrop)
+   check(conn:execute(backend.lobPrefetchTableCreate), nil, "create table")
+   local ok, err = pcall(function()
+      local stmt = check(conn:prepare(backend.lobPrefetchInsert), nil,
+                         "prepare insert")
+      local filled, fillErr = pcall(function()
+         for _, row in ipairs(lobValueRows) do
+            insertLobRow(ctx, stmt, row)
+         end
+         for _, row in ipairs(lobJsonRows) do
+            insertLobRow(ctx, stmt, row)
+         end
+         for k = 1, tripCount do
+            insertLobRow(ctx, stmt, { id = lobFirstTripId + k - 1,
+                                      c = lobTripClob, n = lobTripClob,
+                                      b = lobTripClob, j = lobTripJson })
+         end
+      end)
+      closeObject(stmt, "insert statement")
+      expect(filled, tostring(fillErr))
+      if backend.lobPrefetchEmptyInsert then
+         check(conn:execute(backend.lobPrefetchEmptyInsert, lobEmptyRow.id),
+               nil, "insert empty row")
+      end
+      fn()
+   end)
+   local dropped, dropErr = conn:execute(backend.lobPrefetchTableDrop)
+   expect(ok, tostring(err))
+   check(dropped, dropErr, "drop table")
+end
+
+-- The select of the given columns; its parameters are the first and
+-- the last id.
+local function lobSelect(ctx, columns)
+   return string.format(ctx.backend.lobPrefetchSelect, columns)
+end
+
+-- The value rows in the order of the select: those of lobValueRows and
+-- the empty row if the backend makes one.
+local function lobExpectedRows(ctx)
+   local rows = {}
+   for _, row in ipairs(lobValueRows) do
+      rows[#rows + 1] = row
+   end
+   if ctx.backend.lobPrefetchEmptyInsert then
+      rows[#rows + 1] = lobEmptyRow
+   end
+   return rows
+end
+
+-- A LOB value for a message: NULL or its length.
+local function describeLob(value)
+   if value == nil then
+      return "NULL"
+   end
+   if type(value) == "string" then
+      return #value .. " bytes"
+   end
+   return type(value) .. " " .. tostring(value)
+end
+
+-- Reads the value rows of cur and compares them; columns are those of
+-- the select, by default c, n, b, j.
+local function checkLobValues(cur, expected, what, columns)
+   for _, want in ipairs(expected) do
+      local row, err = cur:fetch({}, "n")
+      expect(row ~= nil, string.format("%s: row %d: %s", what, want.id,
+                                       tostring(err or "end of result")))
+      for k, column in ipairs(columns or lobColumns) do
+         if row[k] ~= want[column] then
+            error(string.format("%s: row %d, column %s: expected %s, got %s",
+                                what, want.id, column,
+                                describeLob(want[column]),
+                                describeLob(row[k])), 0)
+         end
+      end
+   end
+   local row, err = cur:fetch({}, "n")
+   expect(row == nil and err == nil,
+          what .. ": more rows than expected, or " .. tostring(err))
+end
+
+-- Reads a cursor to its end; it must have count rows.
+local function countRows(cur, count)
+   local rows = 0
+   local row, err = cur:fetch({}, "n")
+   while row do
+      rows = rows + 1
+      row, err = cur:fetch(row, "n")
+   end
+   expect(err == nil, "fetch: " .. tostring(err))
+   expect(rows == count, string.format("%d rows, expected %d", rows, count))
+end
+
+-- Checks round trips against { least, most } per row for count rows.
+local function expectPerRow(trips, bounds, count, what)
+   local least, most = bounds[1] * count, bounds[2] * count
+   expect(trips >= least and trips <= most,
+          string.format("%s: %d round trips for %d rows, expected %g to %g",
+                        what, trips, count, least, most))
+end
+
+-- Round trips of one query over the round trip rows: the column given,
+-- or the temporary CLOBs of backend.lobPrefetchTempQuery.
+local function lobTrips(ctx, column, count)
+   local conn = ctx.testConn
+   local before = roundTrips(ctx)
+   local cur
+   if column then
+      cur = check(conn:execute(lobSelect(ctx, column), lobFirstTripId,
+                               lobFirstTripId + count - 1), nil, "execute")
+   else
+      cur = check(conn:execute(ctx.backend.lobPrefetchTempQuery, count), nil,
+                  "execute")
+   end
+   countRows(cur, count)
+   return roundTrips(ctx) - before
+end
+
+-- The round trip checks of lobPrefetchValues: per kind a first query
+-- (parsing), then the option at 0 and at on (if there is such a value),
+-- for JSON also below the size of the values (overSize).
+local function lobTripChecks(ctx, option, thresholds, on)
+   local conn, count = ctx.testConn, thresholds.rows
+   local kinds = {
+      { label = "CLOB", column = "c", bounds = thresholds.clob },
+      { label = "temporary CLOB", bounds = thresholds.temp,
+        skip = ctx.backend.lobPrefetchTempQuery == nil },
+      { label = "JSON", column = "j", bounds = thresholds.json },
+   }
+   for _, kind in ipairs(kinds) do
+      if kind.bounds and not kind.skip then
+         local before = counters(ctx)
+         setOption(conn, option, 0)
+         lobTrips(ctx, kind.column, count)
+         local off = lobTrips(ctx, kind.column, count)
+         expectPerRow(off, kind.bounds.off, count,
+                      string.format("%s, %s 0", kind.label, option))
+         if on then
+            setOption(conn, option, on)
+            expectPerRow(lobTrips(ctx, kind.column, count), kind.bounds.on,
+                         count, string.format("%s, %s %d", kind.label,
+                                              option, on))
+         end
+         if kind.bounds.overSize then
+            setOption(conn, option, lobSmallSize)
+            local small = lobTrips(ctx, kind.column, count)
+            expect(small - off <= kind.bounds.overSize * count,
+                   string.format("%s, %s %d: %d round trips for %d rows,"
+                                    .. " at most %g more than %d with 0",
+                                 kind.label, option, lobSmallSize, small,
+                                 count, kind.bounds.overSize * count, off))
+         end
+         expectCounters(ctx, before, kind.label)
+      end
+   end
+end
+
+-- One read of the value rows: open() returns the cursor (or nil and
+-- an error); the cursor is closed in any case. Returns true, or nil if
+-- the read failed with the error of backend.lobPrefetchReadLimit;
+-- raises an error on any other failure.
+local function readLobValues(ctx, open, expected, what, columns)
+   local cur, err = open()
+   local ok = cur ~= nil
+   if ok then
+      ok, err = pcall(checkLobValues, cur, expected, what, columns)
+      pcall(cur.close, cur)
+   else
+      err = what .. ": execute: " .. tostring(err)
+   end
+   if ok then
+      return true
+   end
+   local limit = ctx.backend.lobPrefetchReadLimit
+   if limit and tostring(err):find(limit.error) then
+      return nil
+   end
+   error(err, 0)
+end
+
+-- The value that switches the LOB option on: backend.lobPrefetchOnSize,
+-- else the default if it is above 0; nil if there is none.
+local function lobOnValue(ctx, default)
+   local on = ctx.backend.lobPrefetchOnSize
+   if on == nil and default > 0 then
+      on = default
+   end
+   return on
+end
+
+-- The list sizes with value added if it is not nil and not in it yet.
+local function withSize(sizes, value)
+   local list = { table.unpack(sizes) }
+   if value == nil then
+      return list
+   end
+   for _, size in ipairs(list) do
+      if size == value then
+         return list
+      end
+   end
+   list[#list + 1] = value
+   return list
+end
+
+local function lobPrefetchValuesCase(ctx)
+   local conn, backend = ctx.testConn, ctx.backend
+   local option = backend.lobPrefetchOption
+   local default = conn:getoption(option)
+   local thresholds = backend.lobPrefetchRoundTrips
+   local tripCount = 0
+   if ctx.sid and thresholds then
+      tripCount = check(thresholds.rows, "no rows",
+                        "backend.lobPrefetchRoundTrips")
+   end
+   local on = lobOnValue(ctx, default)
+   local limited = {}
+   local ok, err = pcall(withLobTable, ctx, tripCount, function()
+      local expected = lobExpectedRows(ctx)
+      local sql = lobSelect(ctx, "c, n, b, j")
+      local last = expected[#expected].id
+      local function read(what)
+         return readLobValues(ctx, function()
+            return conn:execute(sql, 1, last)
+         end, expected, what)
+      end
+      -- A first read before the counters: what the DBMS opens at the
+      -- first LOB read of a table is no leak of the driver.
+      setOption(conn, option, 0)
+      read("first read")
+      for _, size in ipairs(withSize(withSize({ 0, lobSmallSize }, on),
+                                     default)) do
+         setOption(conn, option, size)
+         local what = string.format("%s %d", option, size)
+         local before = counters(ctx)
+         local fine = read(what)
+         local stmt = check(conn:prepare(sql), nil, "prepare")
+         -- pcall gives the result of readLobValues, or its error.
+         local readOk, preparedFine = pcall(readLobValues, ctx, function()
+            return stmt:execute(1, last)
+         end, expected, what .. ", prepared")
+         closeObject(stmt, "statement")
+         expect(readOk, tostring(preparedFine))
+         if not (fine and preparedFine) then
+            limited[#limited + 1] = tostring(size)
+         end
+         expectCounters(ctx, before, what)
+      end
+      -- The long JSON through j only: with 10 and 11 the CLOB text of
+      -- the value rows would cross a pair (see lobPrefetchReadLimit).
+      local jsonSql = lobSelect(ctx, "j")
+      local first, lastJson = lobJsonRows[1].id, lobJsonRows[#lobJsonRows].id
+      for _, size in ipairs(withSize(lobJsonSizes, on)) do
+         setOption(conn, option, size)
+         local what = string.format("long JSON, %s %d", option, size)
+         local before = counters(ctx)
+         if not readLobValues(ctx, function()
+            return conn:execute(jsonSql, first, lastJson)
+         end, lobJsonRows, what, { "j" }) then
+            limited[#limited + 1] = "JSON " .. size
+         end
+         expectCounters(ctx, before, what)
+      end
+      if tripCount > 0 then
+         lobTripChecks(ctx, option, thresholds, on)
+      end
+   end)
+   setOption(conn, option, default)
+   expect(ok, tostring(err))
+   if #limited > 0 then
+      return "limit", string.format("%s (%s %s)",
+                                    backend.lobPrefetchReadLimit.reason,
+                                    option, table.concat(limited, ", "))
+   end
+   if tripCount > 0 and not on then
+      return "note", string.format("round trips with %s 0 only: no value"
+                                      .. " switches it on (default 0, no"
+                                      .. " backend.lobPrefetchOnSize)",
+                                   option)
+   end
+end
+
+local function lobStmtTakesValueCase(ctx)
+   local conn, backend = ctx.testConn, ctx.backend
+   local option = backend.lobPrefetchOption
+   local default = conn:getoption(option)
+   local thresholds = backend.lobPrefetchRoundTrips
+   local bounds = check(thresholds.clob, "no clob",
+                        "backend.lobPrefetchRoundTrips")
+   local count = check(thresholds.rows, "no rows",
+                       "backend.lobPrefetchRoundTrips")
+   local on = check(lobOnValue(ctx, default), "no value switches it on",
+                    "option " .. option)
+   local ok, err = pcall(withLobTable, ctx, count, function()
+      local stmt = check(conn:prepare(lobSelect(ctx, "c")), nil, "prepare")
+      local measured, measureErr = pcall(function()
+         local function trips()
+            local before = roundTrips(ctx)
+            countRows(check(stmt:execute(lobFirstTripId,
+                                         lobFirstTripId + count - 1), nil,
+                            "execute"), count)
+            return roundTrips(ctx) - before
+         end
+         trips()
+         for _, size in ipairs({ 0, on, 0 }) do
+            setOption(conn, option, size)
+            expectPerRow(trips(), size == 0 and bounds.off or bounds.on,
+                         count, string.format("execute with %s %d", option,
+                                              size))
+         end
+      end)
+      closeObject(stmt, "statement")
+      expect(measured, tostring(measureErr))
+   end)
+   setOption(conn, option, default)
+   expect(ok, tostring(err))
+end
+
 local caseList = {
    { name = "optionValues", run = optionValuesCase },
    { name = "rowsExecute", run = rowsExecuteCase },
@@ -488,12 +975,32 @@ local caseList = {
      usesPrepare = true },
    { name = "lobRows", run = lobRowsCase,
      needs = { "clobRowsLiteral", "blobRowsLiteral" } },
+   { name = "lobPrefetchValues", run = lobPrefetchValuesCase,
+     usesPrepare = true,
+     needs = { "lobPrefetchOption", "lobPrefetchTableCreate",
+               "lobPrefetchTableDrop", "lobPrefetchInsert",
+               "lobPrefetchSelect" } },
+   { name = "lobStmtTakesValue", run = lobStmtTakesValueCase,
+     usesPrepare = true, needsTrips = true, needsOnValue = true,
+     needs = { "lobPrefetchOption", "lobPrefetchTableCreate",
+               "lobPrefetchTableDrop", "lobPrefetchInsert",
+               "lobPrefetchSelect", "lobPrefetchRoundTrips" } },
 }
 
 -- Returns why a case or phase is skipped, or nil.
 local function skipReason(ctx, entry)
    if entry.usesPrepare and ctx.testConn.prepare == nil then
       return "driver has no prepare()"
+   end
+   if entry.needsTrips and not ctx.sid then
+      return "round trips not checked (needs the admin connection and"
+         .. " backend.roundTripQuery)"
+   end
+   local option = ctx.backend.lobPrefetchOption
+   if entry.needsOnValue and option
+      and lobOnValue(ctx, ctx.testConn:getoption(option)) == nil then
+      return "no value switches " .. option .. " on (default 0, no"
+         .. " backend.lobPrefetchOnSize)"
    end
    for _, key in ipairs(entry.needs or {}) do
       if ctx.backend[key] == nil then
@@ -514,7 +1021,7 @@ local function runCases(ctx)
    print("  cases:")
    local passed, limits, failed, skipped = 0, 0, 0, 0
    for _, case in ipairs(caseList) do
-      local prefix = string.format("    %-16s ", case.name)
+      local prefix = string.format("    %-17s ", case.name)
       local reason = skipReason(ctx, case)
       if reason then
          skipped = skipped + 1
@@ -533,6 +1040,10 @@ local function runCases(ctx)
             if report.verbose then
                report.print(prefix, "passed", "pass")
             end
+         elseif status == "note" then
+            passed = passed + 1
+            report.print(prefix, "passed, note: " .. tostring(message),
+                         "pass")
          elseif status == "limit" then
             limits = limits + 1
             report.print(prefix, "limit: " .. tostring(message), "limit")

@@ -316,6 +316,16 @@ rules are in the @{02-prepared-statements.md|topic on prepared statements}):
 
   Larger values for PL/SQL or SQL functions need a LOB object, which the
   driver does not offer.
+- **A string over 32767 bytes for a `JSON` column** fails with `ORA-40441`
+  (JSON syntax error) if a placeholder before it in the SQL also gets a
+  string over 32767 bytes. What counts is the position of the placeholder
+  in the SQL, not the order of binding (measured with named parameters of
+  a prepared statement). Nothing is stored wrong. 32767 bytes on either
+  side work, as do long strings after the `JSON` value and long strings
+  for `CLOB` and `NCLOB` columns among themselves; binding the JSON text as
+  `T.binary` fails the same way. Ways out: put the `JSON` column before the
+  other long values in the SQL, or write it with a statement of its own.
+  Measured with client 23.26 and server 26ai Free 23.26.3.
 - **Two spellings of one name** in a table, e.g. `{a = 1, A = 2}`, both
   bind to the placeholder `:a`, since Oracle ignores the case. Which value
   wins is random (the order of a Lua table).
@@ -343,9 +353,9 @@ that many rows at every query, whatever the size of the result: with 1000,
 many short queries by `conn:execute` became about a quarter slower, and very
 large values fail even for small results with `ORA-01019` (unable to
 allocate memory). Values from 100 to a few thousand are sensible; `0`
-fetches each row on its own. With a `CLOB` or `VECTOR` column in the result
-OCI fetches each row on its own anyway; a `CLOB` costs a second round trip
-per row for its content (measured: 2000 rows took 4002 round trips).
+fetches each row on its own. With a `CLOB`, `NCLOB`, `BLOB`, `JSON` or
+`VECTOR` column in the result OCI fetches each row on its own, one round
+trip per row, whatever the option.
 
 Two consequences come from OCI and are kept as they are:
 
@@ -358,6 +368,67 @@ Two consequences come from OCI and are kept as they are:
   failing one. If the failing row is among the rows fetched by the execute,
   already `conn:execute` or `stmt:execute` fails and no row arrives. The
   error itself is always reported.
+
+### LOB Prefetch
+
+The data of a `CLOB`, `NCLOB`, `JSON` or `BLOB` value can come with its row
+(LOB prefetch of OCI). How much is the driver option `lobprefetch`, by
+default `0` (off):
+
+```lua
+print(conn:getoption("lobprefetch"))   --> 0
+assert(conn:setoption("lobprefetch", 32767))
+```
+
+The value is an integer from 0 to 2147483647 and applies to queries
+executed afterwards. For `CLOB` and `NCLOB` it counts UTF-16 units, like
+`DBMS_LOB.GETLENGTH` (a character outside the BMP, such as an emoji, counts
+two; 3000 emojis are 6000 units); for `BLOB` and `JSON` it counts bytes (the
+driver reads `JSON` as UTF-8 text in bytes). A value that fits needs no
+read round trip of its own; a larger value is read in round trips of its
+own, as with `0`. Measured on a local server with 2000 rows:
+
+| Column | `lobprefetch` 0 | 32767 |
+| ---- | ---- | ---- |
+| `CLOB`, 100 bytes | 0.32 ms per row | 0.18 ms per row |
+| `CLOB`, 32000 bytes | 1.55 ms per row | 0.83 ms per row |
+| `BLOB`, 4096 bytes | 0.50 ms per row | 0.35 ms per row |
+| `JSON`, 8 KB | 0.49 ms per row | 0.49 ms per row |
+| `JSON`, 40 KB | 1.3 ms per row | 1.3 ms per row |
+
+Small `JSON` comes with its row even with `0`; for `JSON` of 40 KB and 1 MB
+the option changed neither round trips nor time. A size smaller than a
+small `JSON` value makes reading slower: `JSON` of 38 characters took 3
+round trips per row with `lobprefetch` 10 instead of 1 (measured in the
+stress test with 200 rows). The buffer serves one row at a time, since
+OCI fetches such rows one by one; no growth of memory was measured, also
+with 262144. `VECTOR` is not affected.
+
+The option is off by default because of a defect of OCI: reading a `CLOB`
+or `NCLOB` that is longer than the size fails with `ORA-22831` if the part
+sent with the row ends inside a character outside the BMP, between the two
+UTF-16 units of an emoji, say. Whether that happens depends on the text, so
+no size avoids it; with `0` it does not occur. SQL*Plus with
+`SET LOBPREFETCH` fails the same way (measured with client 23.26 and server
+26ai Free 23.26.3). Set the option for columns without characters outside
+the BMP, or whose values fit into the size. `BLOB` and `JSON` are not
+affected.
+
+Rows with a LOB column still cost one round trip each. For many small
+values, reading them as `VARCHAR2` in the SQL lets `prefetch` work again:
+2000 rows then took 20 round trips (0.23 ms per row for 1000 characters of
+a `CLOB`, 0.005 ms for a small `JSON`). With `MAX_STRING_SIZE = STANDARD` a
+`VARCHAR2` holds at most 4000 bytes, and Oracle reports an error rather
+than cut the text (measured):
+
+- `DBMS_LOB.SUBSTR(c, 1333)` is safe for any text: `DBMS_LOB` counts UTF-16
+  units, and one unit takes at most 3 bytes (1333 euro signs are 3999
+  bytes). `DBMS_LOB.SUBSTR(c, 4000)` is safe only for ASCII; more than 4000
+  bytes fail with `ORA-06502` (4000 umlauts, or 1334 euro signs).
+  `TO_CHAR(c)` fails with `ORA-64203` or `ORA-22835` above 4000 bytes.
+- `JSON_SERIALIZE(j RETURNING VARCHAR2(4000))` fails with `ORA-40478` above
+  4000 bytes. `TRUNCATE` after the type cuts the text at 4000 bytes instead,
+  which is no valid JSON then.
 
 ## Call Timeout
 

@@ -167,7 +167,9 @@ detail.
 #define CLIENT_MAX_CHAR_BYTES 4
 /* internal type code of UROWID columns; ocidfn.h has no SQLT_ name for it */
 #define OCI8_UROWID 208
-/* JSON columns (SQLT_JSON, Oracle 21c and later) are fetched as CLOB text */
+/* JSON columns (SQLT_JSON, Oracle 21c and later) are fetched as BLOB: OCI
+   delivers the JSON text in UTF-8, read in bytes. As CLOB, OCI fails with
+   ORA-22831 on text outside the BMP longer than its own prefetch. */
 #ifdef SQLT_JSON
 #define OCI8_IS_JSON(t) ((t) == SQLT_JSON)
 #else
@@ -191,6 +193,13 @@ static const char *const number_modes[] = { "float", "exact", NULL };
 #define PREFETCH_DEFAULT 100
 /* the largest value OCI accepts is MINSWORDMAXVAL (oratypes.h); above it
    every query fails with ORA-01063 */
+/* default of the connection option "lobprefetch": size of the LOB data OCI
+   sends with each row of a CLOB, NCLOB, JSON or BLOB column (UTF-16 units
+   for CLOB and NCLOB, bytes for BLOB and JSON); a value that fits needs no
+   read round trip of its own. Off by default: with a size, OCI fails with
+   ORA-22831 reading a CLOB or NCLOB longer than the size whose prefetched
+   part ends inside a surrogate pair (client 23.26). */
+#define LOBPREFETCH_DEFAULT 0
 
 typedef struct {
 	short         closed;
@@ -207,6 +216,9 @@ typedef struct {
 	OCISession   *authp;              /* user session (OCISessionBegin) */
 #ifdef OCI_ATTR_CALL_TIMEOUT
 	ub4           calltimeout;        /* OCI_ATTR_CALL_TIMEOUT in ms, 0 = none */
+#endif
+#ifdef OCI_ATTR_LOBPREFETCH_SIZE
+	ub4           lobprefetch;        /* option "lobprefetch", 0 = off */
 #endif
 } conn_data;
 
@@ -667,10 +679,26 @@ static int define_column (lua_State *L, cur_data *cur, int i, OCIParam *param) {
 				OCI_DTYPE_LOB, (size_t)0, (dvoid **)0), cur->errhp);
 			ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define),
 				cur->errhp, (ub4)i, &(col->val.s), (sb4)sizeof(dvoid *),
-				/* JSON: OCI delivers the text (UTF-8) in a CLOB */
-				OCI8_IS_JSON(col->type) ? SQLT_CLOB : col->type,
+				/* JSON: OCI delivers the text (UTF-8) in a BLOB */
+				OCI8_IS_JSON(col->type) ? SQLT_BLOB : col->type,
 				(dvoid *)&(col->null), (ub2 *)0, (ub2 *)0,
 				OCI_DEFAULT), cur->errhp);
+#ifdef OCI_ATTR_LOBPREFETCH_SIZE
+			/* LOB prefetch (option "lobprefetch" of the connection at
+			   this execute): the length and up to that much data come
+			   with the row, so a value that fits needs no read round
+			   trip of its own */
+			if (conn->lobprefetch > 0) {
+				ub4 size = conn->lobprefetch;
+				boolean yes = TRUE;
+				ASSERT (L, OCIAttrSet ((dvoid *)col->define,
+					(ub4)OCI_HTYPE_DEFINE, (dvoid *)&size, (ub4)0,
+					(ub4)OCI_ATTR_LOBPREFETCH_SIZE, cur->errhp), cur->errhp);
+				ASSERT (L, OCIAttrSet ((dvoid *)col->define,
+					(ub4)OCI_HTYPE_DEFINE, (dvoid *)&yes, (ub4)0,
+					(ub4)OCI_ATTR_LOBPREFETCH_LENGTH, cur->errhp), cur->errhp);
+			}
+#endif
 			cur->has_lobs = 1;
 			break;
 		}
@@ -1114,8 +1142,9 @@ static int pushvalue (lua_State *L, cur_data *cur, int i) {
 			conn = lua_touserdata (L, -1);
 			lua_pop (L, 1);
 			env = getenvfromconn (L, conn);
+			/* JSON is defined as BLOB: UTF-8 text, read in bytes */
 			return read_lob (L, cur, conn, env, (OCILobLocator *)col->val.s,
-				col->type == SQLT_BLOB);
+				col->type == SQLT_BLOB || OCI8_IS_JSON(col->type));
 		}
 #ifdef SQLT_IBFLOAT
 		case SQLT_IBFLOAT:
@@ -1159,7 +1188,7 @@ static void free_temp_lobs (lua_State *L, cur_data *cur) {
 	for (i = 0; i < cur->numcols; i++) {
 		column_data *col = &(cur->cols[i]);
 		boolean is_temp = 0;
-		/* JSON is fetched as CLOB; a stress test showed no temporary LOBs
+		/* JSON is fetched as BLOB; a stress test showed no temporary LOBs
 		   piling up even without this release, it is kept as a safeguard */
 		if ((col->type != SQLT_CLOB && col->type != SQLT_BLOB
 				&& !OCI8_IS_JSON(col->type))
@@ -2634,8 +2663,19 @@ that many rows at every query, whatever the size of the result; very large
 values fail with `ORA-01019`. Values from 100 to a few thousand are
 sensible; 0 fetches each row on its own. When a query fails in the middle of
 its result, the rows fetched ahead with the failing row are not delivered.
-With a `CLOB` or `VECTOR` column in the result OCI fetches each row on
+With a `LOB`, `JSON` or `VECTOR` column in the result OCI fetches each row on
 its own, whatever the option.
+
+Option `lobprefetch` is the amount of data of a `CLOB`, `NCLOB`, `JSON` or
+`BLOB` value that OCI sends with its row, an integer from 0 to 2147483647
+(default 0 = off). It applies to queries executed afterwards. It counts
+UTF-16 units for `CLOB` and `NCLOB`, like `DBMS_LOB.GETLENGTH` (a character
+outside the BMP, such as an emoji, counts two), and bytes for `BLOB` and
+`JSON`. A value that fits needs no read round trip of its own; a larger one
+is read as without the option. It is off by default because of a defect of
+OCI: reading a `CLOB` or `NCLOB` longer than the size fails with
+`ORA-22831` if the part sent with the row ends inside a character outside
+the BMP.
 
 Option `calltimeout` limits the time of each later call to the server
 (execute, fetch, commit and so on), in milliseconds, an integer from 0 to
@@ -2648,8 +2688,8 @@ the open transaction back. Close such a connection and open a new one.
 
 @function setoption
 @tparam string name name of the option
-@param value new value: a string for `numbers`, an integer for `prefetch`
-and `calltimeout`
+@param value new value: a string for `numbers`, an integer for `prefetch`,
+`lobprefetch` and `calltimeout`
 @treturn boolean `true`
 @raise for an unknown option or an invalid value
 @usage
@@ -2658,6 +2698,7 @@ local cur = conn:execute("SELECT COUNT(*) FROM emp")
 print(math.type(cur:fetch()))   --> integer
 cur:close()
 assert(conn:setoption("prefetch", 1000))   -- for a large result
+assert(conn:setoption("lobprefetch", 32767))   -- LOB data with the row
 assert(conn:setoption("calltimeout", 5000))   -- no call longer than 5 s
 */
 /*
@@ -2677,6 +2718,18 @@ static int conn_setoption (lua_State *L) {
 		lua_pushboolean (L, 1);
 		return 1;
 	}
+#ifdef OCI_ATTR_LOBPREFETCH_SIZE
+	if (strcmp (name, "lobprefetch") == 0) {
+		lua_Number n = lua_tonumber (L, 3);
+		if (lua_type (L, 3) != LUA_TNUMBER || n != floor (n)
+				|| n < 0 || n > (lua_Number) MINSWORDMAXVAL)
+			return luaL_error (L, LUASQL_PREFIX"invalid value for option 'lobprefetch', "
+				"expected an integer from 0 to 2147483647");
+		conn->lobprefetch = (ub4) n;
+		lua_pushboolean (L, 1);
+		return 1;
+	}
+#endif
 #ifdef OCI_ATTR_CALL_TIMEOUT
 	if (strcmp (name, "calltimeout") == 0) {
 		lua_Number n = lua_tonumber (L, 3);
@@ -2736,6 +2789,12 @@ static int conn_getoption (lua_State *L) {
 		lua_pushinteger (L, (lua_Integer) conn->prefetch);
 		return 1;
 	}
+#ifdef OCI_ATTR_LOBPREFETCH_SIZE
+	if (strcmp (name, "lobprefetch") == 0) {
+		lua_pushinteger (L, (lua_Integer) conn->lobprefetch);
+		return 1;
+	}
+#endif
 #ifdef OCI_ATTR_CALL_TIMEOUT
 	if (strcmp (name, "calltimeout") == 0) {
 		lua_pushinteger (L, (lua_Integer) conn->calltimeout);
@@ -2813,6 +2872,9 @@ static int env_connect (lua_State *L) {
 	conn->authp = NULL;
 #ifdef OCI_ATTR_CALL_TIMEOUT
 	conn->calltimeout = 0;
+#endif
+#ifdef OCI_ATTR_LOBPREFETCH_SIZE
+	conn->lobprefetch = LOBPREFETCH_DEFAULT;
 #endif
 
 	/* error handler */

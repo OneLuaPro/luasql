@@ -634,8 +634,9 @@ code without an error message come first.
 - Plain Lua values and variable arguments as parameters, also for
   `conn:execute`.
 - The additions of oci8 in the @{03-oracle.md|Oracle topic}: options
-  `numbers`, `prefetch` and `calltimeout`, data types (also `VECTOR`),
-  logon with external credentials (operating system, wallet), threads.
+  `numbers`, `prefetch`, `lobprefetch` (LOB data with the row, off by
+  default) and `calltimeout`, data types (also `VECTOR`), logon with
+  external credentials (operating system, wallet), threads.
 - The additions of sqlite3 in the @{04-sqlite3.md|SQLite topic}: the
   functions of sqlean on every connection, names of parameters without a
   prefix (`id` for `:id`) and `?NNN` as a name, dates and times checked

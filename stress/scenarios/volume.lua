@@ -431,7 +431,11 @@ end
 
 -- Precheck of binaryInsert: one row is written and read before the
 -- phase takes its counters, for the internal LOB cursor of the first
--- read (see primeLobRead).
+-- read (see primeLobRead). The row has the largest size: a value that
+-- comes with its row (LOB prefetch of the client library) needs no LOB
+-- read, and the cursor would open only in the phase.
+local largestBinaryRow = #binarySizes - 1
+
 local function primeBinaryRead(ctx)
    local conn = ctx.testConn
    local ok, err = pcall(function()
@@ -440,13 +444,14 @@ local function primeBinaryRead(ctx)
       local query = prepare(conn, ctx.backend.volBinarySelect)
       if ctx.backend.volBinaryDelete then
          local delete = prepare(conn, ctx.backend.volBinaryDelete)
-         check(delete:execute(0), nil, "delete")
+         check(delete:execute(largestBinaryRow), nil, "delete")
          closeStatement(delete)
       end
-      check(insert:execute(0, { binaryOf(0), ctx.types.binary }), nil,
-            "insert")
+      check(insert:execute(largestBinaryRow,
+                           { binaryOf(largestBinaryRow), ctx.types.binary }),
+            nil, "insert")
       -- Only read here; the phase checks the values.
-      readBinary(query, 0)
+      readBinary(query, largestBinaryRow)
       commit(conn)
       closeStatement(insert)
       closeStatement(query)
