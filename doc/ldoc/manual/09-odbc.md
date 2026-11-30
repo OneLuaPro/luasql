@@ -146,7 +146,8 @@ servers do with the values:
   warnings are dropped (see Messages below), `execute` returns `0` without a
   message, while no row was stored. `luasql.mysql` returns `nil` and the
   message. With `luasql.odbc`, check the number of rows an `INSERT` or
-  `UPDATE` returns, or use `luasql.mysql`.
+  `UPDATE` returns, or use `luasql.mysql` (MariaDB JIRA
+  [ODBC-529](https://jira.mariadb.org/browse/ODBC-529)).
 - **Dates and times:** both vendor drivers cut a fraction of a second to six
   digits without rounding (`.123456789` becomes `.123456`). A `T.date` or
   `T.timestamp` with a time of day into a `DATE` column loses the time
@@ -160,7 +161,8 @@ servers do with the values:
   (`invalid input syntax for type timestamp`).
 - **`T.binary`** is kept exactly into `bytea`, `BLOB` and `LONGBLOB` columns,
   also empty. A MariaDB `BLOB` holds at most 65535 bytes (`Data too long`
-  above); use `LONGBLOB`.
+  above); use `LONGBLOB`. A string or binary value over 2 GB − 1 gives `nil`
+  and `LuaSQL: value too large to bind`.
 - **The number of variable arguments** must be the number of placeholders;
   otherwise `nil` and `LuaSQL: statement has 2 parameters, 1 given`. Both
   vendor drivers would silently ignore values beyond the placeholders.
@@ -228,7 +230,8 @@ server is up to the vendor driver:
   `max_prepared_stmt_count` of the server until the connection ends.
 - **After a query that fails while Connector/ODBC stores its result**
   (e.g. error 1242, a subquery that returns more than one row),
-  Connector/ODBC 3.2.10 can no longer free statements on the server. With
+  Connector/ODBC 3.2.10 can no longer free statements on the server
+  ([ODBC-530](https://jira.mariadb.org/browse/ODBC-530)). With
   the cache on (the default), the cache no longer drops the oldest
   statement once it is full: every new SQL text then fails with
   `Could not deallocate query`, and the failed statements stay on the
@@ -238,16 +241,17 @@ server is up to the vendor driver:
   every attempt leaves a statement on the server, and a later
   `conn:prepare` can break the whole connection.
 
-  A cache size of 0 is therefore no way out. After such an error, close the
-  connection and open a new one. `luasql.odbc` keeps the statement as ODBC
-  says: after a failed execute it stays prepared and may be executed again.
+A cache size of 0 is therefore no way out. After such an error, close the
+connection and open a new one. `luasql.odbc` keeps the statement as ODBC
+says: after a failed execute it stays prepared and may be executed again.
 
 `conn:execute` prepares the statement, binds the values, executes and frees
 it at each call, also without parameters, so it converts the values as a
 prepared statement does and checks their number; the text holds one
 statement. With psqlODBC this costs much more than a prepared statement,
 since psqlODBC names, parses and closes the statement on the server each
-time. Measured on one machine (localhost, µs per call through
+time. Measured on one machine (localhost, PostgreSQL 18.7 with psqlODBC
+18.00.0004, MariaDB 12.3.4 with Connector/ODBC 3.2.10, µs per call through
 `luasql.odbc`, a query with `fetch` and `close`):
 
 <table>
@@ -311,10 +315,6 @@ kept as they are:
   psqlODBC and an error with Connector/ODBC.
 - **The number of rows of a DDL statement** (`CREATE`, `DROP`) is -1 with
   psqlODBC and 0 with Connector/ODBC.
-- **`luasql._CLIENTVERSION`** is the version of the Driver Manager in its own
-  form, e.g. `"03.81.19041.0000"` on Windows 10; it is not set if the Driver
-  Manager does not give it without a connection. The version of the vendor
-  driver is known only per connection.
 
 ## Differences from lunarmodules/luasql
 
@@ -335,8 +335,8 @@ common to all drivers, among them the handling of errors, are in the
   `cur:getcoltypes()` names them `"string"`; LuaSQL reads them as floats
   (`12.3`, and a large value loses digits) and names them `"number"`.
 - **An unsigned `BIGINT` is text** (`"18446744073709551615"`), named
-  `"string"`; LuaSQL reads it as a signed integer, so a value above 2^63 - 1
-  comes back wrong (2^64 - 1 as `-1`) without an error.
+  `"string"`; LuaSQL names it `"integer"` and reads it, as every integer
+  column, with 32 bits (see Fixes).
 - **`REAL` is the float32 the DBMS holds**, widened to a Lua float (`0.1`
   gives `0.10000000149011612`), as in the native drivers; LuaSQL asks the ODBC
   driver for a double, which each driver converts in its own way (psqlODBC
@@ -346,57 +346,61 @@ common to all drivers, among them the handling of errors, are in the
 
 ### Other changes
 
-- **Closing:** `conn:close()` with open cursors or statements and
-  `env:close()` with open connections return `false` and a message, and a
-  to-be-closed connection or environment with open objects stays open, as with
-  `close`; LuaSQL frees a to-be-closed environment all the same.
-- **Closing:** `stmt:close()` with an open cursor returns `false` and a
-  message; LuaSQL raises an error, also when the garbage collector closes it.
-  `stmt:close()` of a closed statement returns `false` and a message; LuaSQL
-  returns `false` alone.
-- **Closing:** `conn:close()` rolls back an open transaction before it
-  disconnects, in the order the ODBC specification requires; LuaSQL
-  disconnects at once, which an ODBC driver may refuse (SQLSTATE 25000), and
-  frees the connection all the same. psqlODBC and MariaDB Connector/ODBC roll
-  back in both cases.
-- **Closing:** a cursor keeps its statement from the garbage collector while
-  it is open; LuaSQL keeps the last argument of `stmt:execute` instead, so a
-  statement could be collected while its cursor was open.
-- **A closed object, and `stmt:execute()` or `stmt:reset()` with an open
-  cursor,** raise errors that start with `LuaSQL:` (e.g.
-  `LuaSQL: cursor is closed`, `LuaSQL: cannot execute: cursor still
-  open`); LuaSQL raises them as `bad argument #1 to ...`.
+- **A closed object, and `stmt:reset()` with an open cursor,** raise errors
+  that start with `LuaSQL:` (e.g. `LuaSQL: cursor is closed`); LuaSQL raises
+  them as `bad argument #1 to ...`.
+- **`stmt:execute()` with an open cursor** raises
+  `LuaSQL: cannot execute: cursor still open`; LuaSQL returns `nil` and an
+  error of the ODBC driver (SQLSTATE 24000, invalid cursor state, by the
+  specification).
 - **`conn:setautocommit(true)` returns `false` and a message if the rollback
   fails**, and autocommit stays off.
 - **Messages of ODBC** separate several diagnostic records by one line end and
   end without one, and a record comes in full up to 32767 bytes; LuaSQL ends
   every record with a line end and reads it with a buffer of
-  `SQL_MAX_MESSAGE_LENGTH` (512) bytes, so a longer text is cut, or with
-  psqlODBC handed out in pieces of 511 bytes as further records, each with a
-  line end.
-- **Parameters:** a placeholder without a value gives `nil` and
-  `LuaSQL: parameter N has no value`, and a wrong number of variable arguments
-  `nil` and `LuaSQL: statement has N parameters, M
-  given`, also `conn:execute(sql)` without arguments for a statement with
-  placeholders; LuaSQL binds NULL for missing values and ignores further ones.
-- **Parameters:** a table with names raises an error (ODBC has positions
-  only); LuaSQL ignores the names and binds NULL.
-- **Parameters:** a Lua type that cannot be bound (e.g. a function) raises an
-  error; LuaSQL returns `nil` and `unsupported parameter type`.
-- **Parameters:** a string is bound with its full length, and a string with a
-  zero byte gives `nil` and a message, since some vendor drivers (psqlODBC)
-  cut it there without an error; LuaSQL cuts it at the zero byte itself.
-- **Parameters:** all values are checked before the first one is bound, so a
-  value that cannot be bound leaves the values of the statement as they were;
-  LuaSQL leaves the parameters after it bound to memory it has freed, which
-  the next execute reads. `conn:execute(sql, ...)` with such a value no longer
-  leaves its statement open, which kept `conn:close()` from closing the
-  connection.
+  `SQL_MAX_MESSAGE_LENGTH` (512) bytes (see Fixes for a longer text);
+  psqlODBC hands out a long text in pieces of 511 bytes as further records,
+  each with a line end.
+
+#### Closing
+
+- **`conn:close()` with open cursors or statements and `env:close()` with
+  open connections** return `false` and a message, and a to-be-closed
+  connection or environment with open objects stays open, as with `close`;
+  LuaSQL frees a to-be-closed environment all the same.
+- **`stmt:close()` with an open cursor** returns `false` and a message;
+  LuaSQL raises an error, also when the garbage collector closes it.
+  `stmt:close()` of a closed statement returns `false` and a message; LuaSQL
+  returns `false` alone.
+- **`conn:close()` rolls back an open transaction** before it disconnects, in
+  the order the ODBC specification requires; LuaSQL disconnects at once,
+  which an ODBC driver may refuse (SQLSTATE 25000); LuaSQL then returns `nil`
+  and the message, and the connection counts as closed without being freed.
+  psqlODBC and MariaDB Connector/ODBC roll back in both cases.
+
+#### Parameters
+
+- **A placeholder without a value** gives `nil` and
+  `LuaSQL: parameter N has no value`, and a wrong number of variable
+  arguments `nil` and `LuaSQL: statement has N parameters, M given`, also
+  `conn:execute(sql)` without arguments for a statement with placeholders;
+  LuaSQL binds NULL for missing values and ignores further ones, and
+  `conn:execute(sql)` without arguments gets an error of the ODBC driver
+  (SQLSTATE 07002, by the specification).
+- **A table with names** raises an error (ODBC has positions only); LuaSQL
+  ignores the names and binds NULL.
+- **A Lua type that cannot be bound** (e.g. a function) raises an error;
+  LuaSQL returns `nil` and `unsupported parameter type`.
+- **A string is bound with its full length**, and a string with a zero byte
+  gives `nil` and a message, since some vendor drivers (psqlODBC) cut it
+  there without an error; LuaSQL cuts it at the zero byte itself.
+- **All values are checked before the first one is bound**, so a value that
+  cannot be bound leaves the values of the statement as they were.
 - **`conn:prepare` no longer asks the types of the parameters**:
   `stmt:getparamtypes()` asks them at its first call (with psqlODBC a call to
   the server, which `conn:prepare` and `conn:execute(sql, ...)` no longer
-  make) and returns `nil` and a message if the vendor driver does not describe
-  parameters; LuaSQL returns `nil` without a message then.
+  make) and returns `nil` and a message if the vendor driver does not
+  describe parameters; LuaSQL returns `nil` without a message then.
 
 ### Additions
 
@@ -407,5 +411,26 @@ Beyond what the fork adds to all drivers (see the
   and times checked against the calendar, `{T.null, type}` with the SQL type
   of that type;
 - `luasql._CLIENTVERSION`, the version of the ODBC Driver Manager
-  (`SQL_DM_VER`) in the form the Driver Manager gives it, unset if it does not
-  give it without a connection.
+  (`SQL_DM_VER`) in the form the Driver Manager gives it, e.g.
+  `"03.81.19041.0000"` on Windows 10, unset if it does not give it without a
+  connection; the version of the vendor driver is known only per
+  connection.
+
+### Fixes
+
+Among others, these faults of LuaSQL are fixed:
+
+- an integer column was read as a 32-bit integer into a 64-bit variable whose
+  upper half stayed unset, so a `BIGINT` outside 32 bits did not come back
+  right, and on 64-bit Windows any integer could come back wrong;
+- the message of a failed `commit`, `rollback` or `setautocommit` was asked
+  with the handle type of a statement; the loop that reads the records ends
+  only at `SQL_NO_DATA`, so the call could hang;
+- a diagnostic record longer than 511 bytes was copied with its full length
+  out of a buffer of 512 bytes;
+- a cursor did not keep its statement, so the statement could be collected
+  while its cursor was open;
+- a value that could not be bound left the parameters after it bound to
+  memory already freed, which the next execute read, and left the statement
+  of `conn:execute(sql, ...)` open, so `conn:close()` could not close the
+  connection.

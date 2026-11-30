@@ -29,8 +29,10 @@ All objects follow the same rules:
 
 - A call that fails in the database returns `nil` (or `false`) and an error
   message, the diagnostic records of ODBC; a message of the driver itself
-  starts with `LuaSQL:`. A wrong use of the API raises an error instead: a
-  closed object, an argument of the wrong type, an invalid parameter.
+  starts with `LuaSQL:`, except the messages of `close` (e.g.
+  `There are open cursors`). A wrong use of the API raises an error
+  instead: a closed object, an argument of the wrong type, an invalid
+  parameter.
 - An object is closed by its `close` method, by a to-be-closed variable
   (`<close>`) or by the garbage collector.
 - An object can be closed only after the objects it created: an environment
@@ -82,14 +84,15 @@ so a misspelled type is found at once. The
 The driver binds every value with a C type and an SQL type of ODBC; the
 vendor driver and the server convert it to the type the statement needs at
 the place of the parameter. A value they cannot convert gives `nil` and
-their message.
+their message; MariaDB Connector/ODBC reports some of them as success with
+0 rows (see the @{09-odbc.md|ODBC topic}).
 @table type
 @field int an integer; a float only if its value is integral, e.g.
 `{3.0, T.int}`. Bound as `SQL_BIGINT`, exact also beyond 2^53
 @field number a float (or an integer), bound as `SQL_DOUBLE`
-@field string a string, bound as text (`SQL_VARCHAR`) with its full length;
-a string with a zero byte gives `nil` and a message (use `binary`), as some
-vendor drivers cut text there
+@field string a string, bound as text (`SQL_VARCHAR`, above 8000 bytes
+`SQL_LONGVARCHAR`) with its full length; a string with a zero byte gives
+`nil` and a message (use `binary`), as some vendor drivers cut text there
 @field boolean `true` or `false`, bound as `SQL_BIT` (1 or 0)
 @field date a string `"YYYY-MM-DD"`, optionally with `" HH:MM:SS"`,
 checked by the driver and bound as `SQL_TYPE_DATE`, with a time of day as
@@ -1064,7 +1067,7 @@ execute gives `nil` and `LuaSQL: parameter N has no value`.
 @treturn[1] boolean `true`
 @treturn[2] nil
 @treturn[2] string error message of ODBC
-@raise if a cursor of the statement is open
+@raise if the statement is closed or a cursor of the statement is open
 */
 static int stmt_reset(lua_State *L)
 {
@@ -1577,8 +1580,10 @@ the vendor driver counts them, e.g. -1 for DDL with psqlODBC)
 @treturn[3] nil
 @treturn[3] string error message, e.g. for a position that the statement
 does not have, a wrong number of variable arguments, a date or time not in
-the form of @{type}, a string with a zero byte, or an error of the vendor
-driver or the server such as a value it cannot convert
+the form of @{type}, a string with a zero byte, a value too large to bind,
+or an error of the vendor driver or the server such as a value it cannot
+convert (MariaDB Connector/ODBC reports some of these as success with 0
+rows)
 @raise if a cursor of the statement is open, if the statement is closed, or
 if a parameter is not valid (names, mixed keys, a Lua type that cannot be
 bound, a table that is not a pair, an unknown type constant, a value that
