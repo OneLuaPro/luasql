@@ -200,6 +200,13 @@ static const char *const number_modes[] = { "float", "exact", NULL };
    ORA-22831 reading a CLOB or NCLOB longer than the size whose prefetched
    part ends inside a surrogate pair (client 23.26). */
 #define LOBPREFETCH_DEFAULT 0
+/* OCI fetches the rows of a result with a LOB, JSON or VECTOR column one by
+   one, whatever OCI_ATTR_PREFETCH_ROWS, so the driver fetches such results
+   in blocks of rows (array fetch): as many rows per fetch call as the option
+   "prefetch", but the define buffers of a block take at most BLOCK_BYTES, so
+   a wide row gives fewer rows per block, at least one. Other results are
+   fetched one row per call, as before. */
+#define BLOCK_BYTES ((size_t)16 * 1024 * 1024)
 
 typedef struct {
 	short         closed;
@@ -295,17 +302,25 @@ static int bind_table (lua_State *L, bind_ctx *ctx, int tbl_idx);
 static int bind_args (lua_State *L, bind_ctx *ctx, int first, int last);
 
 
+/*
+** One column of a result. The define buffers hold a block of rows (see
+** BLOCK_BYTES): buf has size bytes per row, a value or, for a descriptor
+** column (dtype != 0), the pointer to its descriptor; null and rlen have
+** one entry per row.
+*/
 typedef struct {
 	ub2           type;    /* database type */
 	text         *name;    /* column name */
 	ub4           namelen; /* column name length */
 	ub2           max;     /* maximum size */
-	sb2           null;    /* is null? */
-	ub2           rlen;    /* returned length (string columns) */
+	sb2          *null;    /* indicators, one per row of the block */
+	ub2          *rlen;    /* returned lengths (text and RAW), one per row */
 	ub1           lfprec;  /* interval: leading field precision */
 	ub1           fsprec;  /* interval: fractional second precision */
+	ub4           dtype;   /* OCI_DTYPE_ of a descriptor column, else 0 */
+	sb4           size;    /* bytes of one value in buf */
+	char         *buf;     /* the values of the block */
 	OCIDefine    *define;  /* define handle */
-	column_value  val;
 } column_data;
 
 
@@ -322,8 +337,14 @@ typedef struct {
 	int           stmt_ref;           /* registry ref to parent stmt_data when stmthp
 	                                     is borrowed (stmt:execute path), else LUA_NOREF */
 	int           number_mode;        /* copied from the connection at creation */
-  	short         has_lobs;           /* 1 if there is a CLOB/NCLOB column */
-	short         lobs_held;          /* 1 while the current row may hold temporary LOBs */
+	short         has_lobs;           /* 1 if there is a CLOB, BLOB or JSON column */
+	short         blocks;             /* 1 if fetched in blocks (LOB, JSON, VECTOR) */
+	short         last_block;         /* 1 if OCI_NO_DATA came with the block */
+	ub4           rows;               /* rows per fetch call (the block) */
+	ub4           nrows;              /* rows in the current block */
+	ub4           row;                /* current row in the block */
+	ub4           freed;              /* rows of the block whose temporary
+	                                     LOBs are freed */
 	int           binds;              /* registry ref to the bind slots of a
 	                                     conn:execute with parameters, else LUA_NOREF */
 } cur_data;
@@ -396,6 +417,25 @@ static env_data *getenvfromconn (lua_State *L, conn_data *conn) {
 
 
 /*
+** Push the first error record of the error handle, with the LuaSQL
+** prefix; return 0 and push nothing if the handle holds none.
+*/
+static int push_errorrecord (lua_State *L, OCIError *errhp) {
+	text errbuf[OCI_ERROR_MAXMSG_SIZE2];
+	sb4 errcode = 0;
+	errbuf[0] = '\0';
+	if (OCIErrorGet (errhp, (ub4) 1, (text *) NULL, &errcode, errbuf,
+			(ub4) sizeof (errbuf), OCI_HTYPE_ERROR) != OCI_SUCCESS
+			|| errcode == 0)
+		return 0;
+	lua_pushstring (L, LUASQL_PREFIX);
+	lua_pushstring (L, (const char *)errbuf);
+	lua_concat (L, 2);
+	return 1;
+}
+
+
+/*
 ** Push nil plus an error message; always two values.
 */
 static int checkerr (lua_State *L, sword status, OCIError *errhp) {
@@ -410,17 +450,10 @@ static int checkerr (lua_State *L, sword status, OCIError *errhp) {
 		case OCI_NO_DATA:
 			lua_pushstring (L, LUASQL_PREFIX"OCI_NODATA");
 			break;
-		case OCI_ERROR: {
-			text errbuf[OCI_ERROR_MAXMSG_SIZE2];
-			sb4 errcode = 0;
-			errbuf[0] = '\0';
-			OCIErrorGet (errhp, (ub4) 1, (text *) NULL, &errcode,
-				errbuf, (ub4) sizeof (errbuf), OCI_HTYPE_ERROR);
-			lua_pushstring (L, LUASQL_PREFIX);
-			lua_pushstring (L, (const char *)errbuf);
-			lua_concat (L, 2);
+		case OCI_ERROR:
+			if (!push_errorrecord (L, errhp))
+				lua_pushstring (L, LUASQL_PREFIX);
 			break;
-		}
 		case OCI_INVALID_HANDLE:
 			lua_pushstring (L, LUASQL_PREFIX"OCI_INVALID_HANDLE");
 			break;
@@ -431,10 +464,15 @@ static int checkerr (lua_State *L, sword status, OCIError *errhp) {
 			lua_pushstring (L, LUASQL_PREFIX"OCI_CONTINUE");
 			break;
 		default:
-			/* also OCI_SUCCESS: callers check for an error first, so it
-			   does not come here */
-			lua_pushfstring (L, LUASQL_PREFIX"unexpected OCI status %d",
-				(int)status);
+			/* A status that OCI does not document. After a lost
+			   connection OCILobRead2 and OCILobFreeTemporary return 1041
+			   (the code of ORA-01041), and the error handle holds the
+			   error of the connection (ORA-03113 and the like): report
+			   that record. Not OCI_SUCCESS: callers check for an error
+			   first, so it does not come here. */
+			if (!push_errorrecord (L, errhp))
+				lua_pushfstring (L, LUASQL_PREFIX"unexpected OCI status %d",
+					(int)status);
 			break;
 	}
 	return 2;
@@ -479,9 +517,11 @@ static int out_of_memory (lua_State *L) {
 }
 
 /*
-** Define the output buffer for one column.
+** Describe one column: name, type and what one value takes in the define
+** buffer (size, descriptor type). All columns are described before the
+** rows of a block are known. Returns 0, or 2 (nil and message).
 */
-static int define_column (lua_State *L, cur_data *cur, int i, OCIParam *param) {
+static int describe_column (lua_State *L, cur_data *cur, int i, OCIParam *param) {
 	/* column index ranges from 1 to numcols */
 	/* C array index ranges from 0 to numcols-1 */
 	column_data *col = &(cur->cols[i-1]);
@@ -497,6 +537,8 @@ static int define_column (lua_State *L, cur_data *cur, int i, OCIParam *param) {
 		(dvoid *)&(col->type), (ub4 *)0, OCI_ATTR_DATA_TYPE,
 		cur->errhp), cur->errhp);
 
+	col->dtype = 0;
+	col->size = 0;
 	switch (col->type) {
 		case SQLT_VCS:
 		case SQLT_AFC:
@@ -505,96 +547,42 @@ static int define_column (lua_State *L, cur_data *cur, int i, OCIParam *param) {
 		case SQLT_RID:
 		case SQLT_RDD:
 		case OCI8_UROWID:
-		case SQLT_STR: {
+		case SQLT_STR:
 			/* OCI_ATTR_DATA_SIZE counts bytes in the server's (national)
 			   character set, so a value has at most that many characters;
 			   each needs at most CLIENT_MAX_CHAR_BYTES on the client */
-			sb4 bufsize;
 			ASSERT (L, OCIAttrGet (param, OCI_DTYPE_PARAM,
 				(dvoid *)&(col->max), 0, OCI_ATTR_DATA_SIZE,
 				cur->errhp), cur->errhp);
-			bufsize = (sb4)col->max * CLIENT_MAX_CHAR_BYTES;
-			col->val.s = calloc (bufsize + 1, 1);
-			if (col->val.s == NULL)
-				return out_of_memory (L);
-			ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define),
-				cur->errhp, (ub4)i, col->val.s, bufsize,
-				SQLT_CHR, (dvoid *)&(col->null), &(col->rlen),
-				(ub2 *)0, (ub4) OCI_DEFAULT), cur->errhp);
+			col->size = (sb4)col->max * CLIENT_MAX_CHAR_BYTES;
 			break;
-		}
 		case SQLT_BIN:
 			/* RAW: OCI_ATTR_DATA_SIZE is the maximum length in bytes;
 			   no character set conversion */
 			ASSERT (L, OCIAttrGet (param, OCI_DTYPE_PARAM,
 				(dvoid *)&(col->max), 0, OCI_ATTR_DATA_SIZE,
 				cur->errhp), cur->errhp);
-			col->val.s = calloc ((size_t)col->max + 1, 1);
-			if (col->val.s == NULL)
-				return out_of_memory (L);
-			ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define),
-				cur->errhp, (ub4)i, col->val.s, (sb4)col->max,
-				SQLT_BIN, (dvoid *)&(col->null), &(col->rlen),
-				(ub2 *)0, (ub4) OCI_DEFAULT), cur->errhp);
+			col->size = (sb4)col->max;
 			break;
 #ifdef SQLT_DAT
 		case SQLT_DAT:
-			ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define),
-				cur->errhp, (ub4)i, &(col->val.date), sizeof(col->val.date),
-				SQLT_ODT /*col->type*/, (dvoid *)&(col->null), (ub2 *)0,
-				(ub2 *)0, (ub4) OCI_DEFAULT), cur->errhp);
+			col->size = (sb4)sizeof (OCIDate);
 			break;
 #endif
 #ifdef SQLT_TIMESTAMP
-		case SQLT_TIMESTAMP: {
-			env_data *env;
-			conn_data *conn;
-			lua_rawgeti (L, LUA_REGISTRYINDEX, cur->conn);
-			conn = (conn_data *)lua_touserdata (L, -1);
-			lua_pop (L, 1);
-			env = getenvfromconn (L, conn);
-			ASSERT (L, OCIDescriptorAlloc (env->envhp,(dvoid*)&(col->val.datetime),
-				OCI_DTYPE_TIMESTAMP, 0, (void **)0), cur->errhp);
-			ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define), cur->errhp,
-				(ub4)i, &(col->val.datetime), sizeof(col->val.datetime),
-				SQLT_TIMESTAMP, (dvoid *)&(col->null), (ub2 *)0, (ub2 *)0, (ub4)
-				OCI_DEFAULT), cur->errhp);
+		case SQLT_TIMESTAMP:
+			col->dtype = OCI_DTYPE_TIMESTAMP;
 			break;
-		}
 #endif
 #ifdef SQLT_TIMESTAMP_TZ
-		case SQLT_TIMESTAMP_TZ: {
-			env_data *env;
-			conn_data *conn;
-			lua_rawgeti (L, LUA_REGISTRYINDEX, cur->conn);
-			conn = (conn_data *)lua_touserdata (L, -1);
-			lua_pop (L, 1);
-			env = getenvfromconn (L, conn);
-			ASSERT (L, OCIDescriptorAlloc (env->envhp,(dvoid*)&(col->val.datetime),
-				OCI_DTYPE_TIMESTAMP_TZ, 0, (void **)0), cur->errhp);
-			ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define), cur->errhp,
-				(ub4)i, &(col->val.datetime), sizeof(col->val.datetime),
-				SQLT_TIMESTAMP_TZ, (dvoid *)&(col->null), (ub2 *)0, (ub2 *)0, (ub4)
-				OCI_DEFAULT), cur->errhp);
+		case SQLT_TIMESTAMP_TZ:
+			col->dtype = OCI_DTYPE_TIMESTAMP_TZ;
 			break;
-		}
 #endif
 #ifdef SQLT_TIMESTAMP_LTZ
-		case SQLT_TIMESTAMP_LTZ: {
-			env_data *env;
-			conn_data *conn;
-			lua_rawgeti (L, LUA_REGISTRYINDEX, cur->conn);
-			conn = (conn_data *)lua_touserdata (L, -1);
-			lua_pop (L, 1);
-			env = getenvfromconn (L, conn);
-			ASSERT (L, OCIDescriptorAlloc (env->envhp,(dvoid*)&(col->val.datetime),
-				OCI_DTYPE_TIMESTAMP_LTZ, 0, (void **)0), cur->errhp);
-			ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define), cur->errhp,
-				(ub4)i, &(col->val.datetime), sizeof(col->val.datetime),
-				SQLT_TIMESTAMP_LTZ, (dvoid *)&(col->null), (ub2 *)0, (ub2 *)0,
-				(ub4) OCI_DEFAULT), cur->errhp);
+		case SQLT_TIMESTAMP_LTZ:
+			col->dtype = OCI_DTYPE_TIMESTAMP_LTZ;
 			break;
-		}
 #endif
 #ifdef SQLT_INTERVAL_YM
 		case SQLT_INTERVAL_YM:
@@ -602,8 +590,6 @@ static int define_column (lua_State *L, cur_data *cur, int i, OCIParam *param) {
 			/* keep the precisions of the column, so pushvalue gives the same
 			   text as TO_CHAR and SQL*Plus; in the select-list describe
 			   OCI_ATTR_PRECISION is an sb2 and OCI_ATTR_SCALE an sb1 */
-			env_data *env;
-			conn_data *conn;
 			sb2 prec = 0;
 			sb1 scale = 0;
 			ASSERT (L, OCIAttrGet (param, OCI_DTYPE_PARAM, (dvoid *)&prec,
@@ -612,18 +598,8 @@ static int define_column (lua_State *L, cur_data *cur, int i, OCIParam *param) {
 				(ub4 *)0, OCI_ATTR_SCALE, cur->errhp), cur->errhp);
 			col->lfprec = (ub1)prec;
 			col->fsprec = (ub1)scale;
-			lua_rawgeti (L, LUA_REGISTRYINDEX, cur->conn);
-			conn = (conn_data *)lua_touserdata (L, -1);
-			lua_pop (L, 1);
-			env = getenvfromconn (L, conn);
-			ASSERT (L, OCIDescriptorAlloc (env->envhp, (dvoid *)&(col->val.interval),
-				col->type == SQLT_INTERVAL_YM ? OCI_DTYPE_INTERVAL_YM
-				                              : OCI_DTYPE_INTERVAL_DS,
-				0, (void **)0), cur->errhp);
-			ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define), cur->errhp,
-				(ub4)i, &(col->val.interval), sizeof(col->val.interval),
-				col->type, (dvoid *)&(col->null), (ub2 *)0, (ub2 *)0,
-				(ub4) OCI_DEFAULT), cur->errhp);
+			col->dtype = col->type == SQLT_INTERVAL_YM ? OCI_DTYPE_INTERVAL_YM
+			                                           : OCI_DTYPE_INTERVAL_DS;
 			break;
 		}
 #endif
@@ -631,97 +607,38 @@ static int define_column (lua_State *L, cur_data *cur, int i, OCIParam *param) {
 		case SQLT_FLT:
 		case SQLT_INT:
 		        /* case SQLT_UIN: */
-			if (cur->number_mode == NUMBER_EXACT) {
-				ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define),
-					cur->errhp, (ub4)i, &(col->val.num), sizeof(col->val.num),
-					SQLT_VNU, (dvoid *)&(col->null), (ub2 *)0,
-					(ub2 *)0, (ub4) OCI_DEFAULT), cur->errhp);
-			} else {
-				ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define),
-					cur->errhp, (ub4)i, &(col->val.d), sizeof(col->val.d),
-					SQLT_FLT, (dvoid *)&(col->null), (ub2 *)0,
-					(ub2 *)0, (ub4) OCI_DEFAULT), cur->errhp);
-			}
+			col->size = cur->number_mode == NUMBER_EXACT
+				? (sb4)sizeof (OCINumber) : (sb4)sizeof (double);
 			break;
 #ifdef SQLT_VEC
-		case SQLT_VEC: {
+		case SQLT_VEC:
 			/* VECTOR (Oracle 23ai): fetched natively into a descriptor and
-			   converted to text on the client (push_column); fetched as
+			   converted to text on the client (push_vector); fetched as
 			   CLOB it would cost a temporary LOB per row */
-			env_data *env;
-			conn_data *conn;
-			lua_rawgeti (L, LUA_REGISTRYINDEX, cur->conn);
-			conn = (conn_data *)lua_touserdata (L, -1);
-			lua_pop (L, 1);
-			env = getenvfromconn (L, conn);
-			ASSERT (L, OCIDescriptorAlloc (env->envhp,
-				(dvoid **)&(col->val.vector), OCI_DTYPE_VECTOR,
-				(size_t)0, (dvoid **)0), cur->errhp);
-			ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define),
-				cur->errhp, (ub4)i, &(col->val.vector),
-				(sb4)sizeof(OCIVector *), SQLT_VEC, (dvoid *)&(col->null),
-				(ub2 *)0, (ub2 *)0, OCI_DEFAULT), cur->errhp);
+			col->dtype = OCI_DTYPE_VECTOR;
+			cur->blocks = 1;
 			break;
-		}
 #endif
 #ifdef SQLT_JSON
 		case SQLT_JSON:
 #endif
 		case SQLT_BLOB:
-		case SQLT_CLOB: {
-			env_data *env;
-			conn_data *conn;
-			lua_rawgeti (L, LUA_REGISTRYINDEX, cur->conn);
-			conn = (conn_data *)lua_touserdata (L, -1);
-			lua_pop (L, 1);
-			env = getenvfromconn (L, conn);
-			ASSERT (L, OCIDescriptorAlloc (env->envhp, (dvoid *)&(col->val.s),
-				OCI_DTYPE_LOB, (size_t)0, (dvoid **)0), cur->errhp);
-			ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define),
-				cur->errhp, (ub4)i, &(col->val.s), (sb4)sizeof(dvoid *),
-				/* JSON: OCI delivers the text (UTF-8) in a BLOB */
-				OCI8_IS_JSON(col->type) ? SQLT_BLOB : col->type,
-				(dvoid *)&(col->null), (ub2 *)0, (ub2 *)0,
-				OCI_DEFAULT), cur->errhp);
-#ifdef OCI_ATTR_LOBPREFETCH_SIZE
-			/* LOB prefetch (option "lobprefetch" of the connection at
-			   this execute): the length and up to that much data come
-			   with the row, so a value that fits needs no read round
-			   trip of its own */
-			if (conn->lobprefetch > 0) {
-				ub4 size = conn->lobprefetch;
-				boolean yes = TRUE;
-				ASSERT (L, OCIAttrSet ((dvoid *)col->define,
-					(ub4)OCI_HTYPE_DEFINE, (dvoid *)&size, (ub4)0,
-					(ub4)OCI_ATTR_LOBPREFETCH_SIZE, cur->errhp), cur->errhp);
-				ASSERT (L, OCIAttrSet ((dvoid *)col->define,
-					(ub4)OCI_HTYPE_DEFINE, (dvoid *)&yes, (ub4)0,
-					(ub4)OCI_ATTR_LOBPREFETCH_LENGTH, cur->errhp), cur->errhp);
-			}
-#endif
+		case SQLT_CLOB:
+			col->dtype = OCI_DTYPE_LOB;
 			cur->has_lobs = 1;
+			cur->blocks = 1;
 			break;
-		}
 #ifdef SQLT_IBFLOAT
 		case SQLT_IBFLOAT:
-			ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define),
-				cur->errhp, (ub4)i, &(col->val.f), sizeof(col->val.f),
-				SQLT_BFLOAT, (dvoid *)&(col->null), (ub2 *)0,
-				(ub2 *)0, (ub4) OCI_DEFAULT), cur->errhp);
+			col->size = (sb4)sizeof (float);
 			break;
 		case SQLT_IBDOUBLE:
-			ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define),
-				cur->errhp, (ub4)i, &(col->val.d), sizeof(col->val.d),
-				SQLT_BDOUBLE, (dvoid *)&(col->null), (ub2 *)0,
-				(ub2 *)0, (ub4) OCI_DEFAULT), cur->errhp);
+			col->size = (sb4)sizeof (double);
 			break;
 #endif
 #ifdef SQLT_BOL
 		case SQLT_BOL:
-			ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define),
-				cur->errhp, (ub4)i, &(col->val.b), sizeof(col->val.b),
-				SQLT_BOL, (dvoid *)&(col->null), (ub2 *)0,
-				(ub2 *)0, (ub4) OCI_DEFAULT), cur->errhp);
+			col->size = (sb4)sizeof (ub1);
 			break;
 #endif
 		default:
@@ -730,99 +647,141 @@ static int define_column (lua_State *L, cur_data *cur, int i, OCIParam *param) {
 				(int)col->type, i);
 			return 2;
 	}
+	if (col->dtype != 0)
+		col->size = (sb4)sizeof (dvoid *);
+	if (col->size < 1)
+		col->size = 1;   /* a column of length 0, e.g. SELECT '' */
 	return 0;
 }
 
 /*
-** Alloc buffers for column values.
-** The parameter descriptor is released on every path; the column name
-** is copied in define_column before that.
+** Rows per fetch call: 1, or for a result with a LOB, JSON or VECTOR column
+** the option "prefetch", as far as the define buffers of the block stay
+** within BLOCK_BYTES (see there).
 */
-static int alloc_column_buffer (lua_State *L, cur_data *cur, int i) {
-	OCIParam *param = NULL;
-	int ret;
+static ub4 block_rows (cur_data *cur, conn_data *conn) {
+	size_t row = 0;
+	size_t n;
+	int i;
 
-	ASSERT (L, OCIParamGet (cur->stmthp, OCI_HTYPE_STMT, cur->errhp,
-		(dvoid **)&param, i), cur->errhp);
-	ret = define_column (L, cur, i, param);
-	OCIDescriptorFree (param, OCI_DTYPE_PARAM);
-	return ret;
+	if (!cur->blocks || conn->prefetch < 2)
+		return 1;
+	for (i = 0; i < cur->numcols; i++)
+		row += (size_t)cur->cols[i].size + sizeof (sb2) + sizeof (ub2);
+	n = row > 0 ? BLOCK_BYTES / row : 1;
+	if (n < 1)
+		n = 1;
+	return n < (size_t)conn->prefetch ? (ub4)n : conn->prefetch;
 }
 
 /*
-** Deallocate column buffers.
+** Allocate the define buffers of one column for the rows of a block and
+** define them: values or descriptors, indicators and, for text and RAW,
+** the lengths.
+*/
+static int define_column (lua_State *L, cur_data *cur, int i, env_data *env,
+                          conn_data *conn) {
+	column_data *col = &(cur->cols[i-1]);
+	ub4 n = cur->rows;
+	ub4 r;
+	ub2 ext;     /* external type of the define */
+	int lengths = 0;
+
+	switch (col->type) {
+		case SQLT_BIN:
+			ext = SQLT_BIN;
+			lengths = 1;
+			break;
+#ifdef SQLT_DAT
+		case SQLT_DAT:
+			ext = SQLT_ODT;
+			break;
+#endif
+		case SQLT_NUM:
+		case SQLT_FLT:
+		case SQLT_INT:
+			ext = cur->number_mode == NUMBER_EXACT ? SQLT_VNU : SQLT_FLT;
+			break;
+#ifdef SQLT_JSON
+		case SQLT_JSON:
+			/* JSON: OCI delivers the text (UTF-8) in a BLOB */
+			ext = SQLT_BLOB;
+			break;
+#endif
+#ifdef SQLT_IBFLOAT
+		case SQLT_IBFLOAT:
+			ext = SQLT_BFLOAT;
+			break;
+		case SQLT_IBDOUBLE:
+			ext = SQLT_BDOUBLE;
+			break;
+#endif
+		default:
+			if (col->dtype != 0)
+				ext = col->type;   /* TIMESTAMP, INTERVAL, VECTOR, LOB */
+#ifdef SQLT_BOL
+			else if (col->type == SQLT_BOL)
+				ext = SQLT_BOL;
+#endif
+			else {
+				ext = SQLT_CHR;    /* text, ROWID */
+				lengths = 1;
+			}
+			break;
+	}
+	col->null = (sb2 *)calloc (n, sizeof (sb2));
+	col->buf = (char *)calloc (n, (size_t)col->size);
+	if (lengths)
+		col->rlen = (ub2 *)calloc (n, sizeof (ub2));
+	if (col->null == NULL || col->buf == NULL || (lengths && col->rlen == NULL))
+		return out_of_memory (L);
+	for (r = 0; col->dtype != 0 && r < n; r++)
+		ASSERT (L, OCIDescriptorAlloc (env->envhp, (dvoid **)col->buf + r,
+			col->dtype, (size_t)0, (dvoid **)0), cur->errhp);
+	ASSERT (L, OCIDefineByPos (cur->stmthp, &(col->define), cur->errhp,
+		(ub4)i, (dvoid *)col->buf, col->size, ext, (dvoid *)col->null,
+		col->rlen, (ub2 *)0, OCI_DEFAULT), cur->errhp);
+#ifdef OCI_ATTR_LOBPREFETCH_SIZE
+	/* LOB prefetch (option "lobprefetch" of the connection at this
+	   execute): the length and up to that much data come with the row,
+	   so a value that fits needs no read round trip of its own */
+	if (col->dtype == OCI_DTYPE_LOB && conn->lobprefetch > 0) {
+		ub4 size = conn->lobprefetch;
+		boolean yes = TRUE;
+		ASSERT (L, OCIAttrSet ((dvoid *)col->define,
+			(ub4)OCI_HTYPE_DEFINE, (dvoid *)&size, (ub4)0,
+			(ub4)OCI_ATTR_LOBPREFETCH_SIZE, cur->errhp), cur->errhp);
+		ASSERT (L, OCIAttrSet ((dvoid *)col->define,
+			(ub4)OCI_HTYPE_DEFINE, (dvoid *)&yes, (ub4)0,
+			(ub4)OCI_ATTR_LOBPREFETCH_LENGTH, cur->errhp), cur->errhp);
+	}
+#else
+	(void)conn;
+#endif
+	return 0;
+}
+
+/*
+** Deallocate column buffers: the descriptors of all rows of the block, the
+** values, indicators and lengths.
 */
 static void free_column_buffers (lua_State *L, cur_data *cur, int i) {
 	/* column index ranges from 1 to numcols */
 	/* C array index ranges from 0 to numcols-1 */
 	column_data *col = &(cur->cols[i-1]);
+	(void)L;
 	free (col->name);
-	switch (col->type) {
-		case SQLT_INT:
-		case SQLT_FLT:
-		case SQLT_NUM:
-			break;
-		case SQLT_CHR:
-		case SQLT_RID:
-		case SQLT_RDD:
-		case OCI8_UROWID:
-		case SQLT_BIN:
-		case SQLT_STR:
-		case SQLT_VCS:
-		case SQLT_AFC:
-		case SQLT_AVC:
-			free(col->val.s);
-			break;
-#ifdef SQLT_DAT
-		case SQLT_DAT:
-			break;
-#endif
-#ifdef SQLT_TIMESTAMP
-		case SQLT_TIMESTAMP:
-		        if (col->val.datetime)
-			    OCIDescriptorFree (col->val.datetime, OCI_DTYPE_TIMESTAMP);
-			break;
-#endif
-#ifdef SQLT_TIMESTAMP_TZ
-		case SQLT_TIMESTAMP_TZ:
-		        if (col->val.datetime)
-			    OCIDescriptorFree (col->val.datetime, OCI_DTYPE_TIMESTAMP_TZ);
-			break;
-#endif
-#ifdef SQLT_TIMESTAMP_LTZ
-		case SQLT_TIMESTAMP_LTZ:
-		        if (col->val.datetime)
-			    OCIDescriptorFree (col->val.datetime, OCI_DTYPE_TIMESTAMP_LTZ);
-			break;
-#endif
-#ifdef SQLT_INTERVAL_YM
-		case SQLT_INTERVAL_YM:
-			if (col->val.interval)
-				OCIDescriptorFree (col->val.interval, OCI_DTYPE_INTERVAL_YM);
-			break;
-		case SQLT_INTERVAL_DS:
-			if (col->val.interval)
-				OCIDescriptorFree (col->val.interval, OCI_DTYPE_INTERVAL_DS);
-			break;
-#endif
-#ifdef SQLT_VEC
-		case SQLT_VEC:
-			if (col->val.vector)
-				OCIDescriptorFree (col->val.vector, OCI_DTYPE_VECTOR);
-			break;
-#endif
-#ifdef SQLT_JSON
-		case SQLT_JSON:
-#endif
-		case SQLT_BLOB:
-		case SQLT_CLOB:
-		        if (col->val.s)
-			    OCIDescriptorFree (col->val.s, OCI_DTYPE_LOB);
-			break;
-		default:
-			/* Ignore unknown types during cleanup */
-			break;
+	if (col->dtype != 0 && col->buf != NULL) {
+		ub4 r;
+		for (r = 0; r < cur->rows; r++) {
+			dvoid *d = ((dvoid **)col->buf)[r];
+			if (d != NULL)
+				OCIDescriptorFree (d, col->dtype);
+		}
 	}
+	free (col->buf);
+	free (col->null);
+	free (col->rlen);
 }
 
 /*
@@ -1028,7 +987,9 @@ static int pushvalue (lua_State *L, cur_data *cur, int i) {
 	/* column index ranges from 1 to numcols */
 	/* C array index ranges from 0 to numcols-1 */
 	column_data *col = &(cur->cols[i-1]);
-	if (col->null) {
+	/* the value of the current row of the block */
+	char *v = col->buf + (size_t)cur->row * (size_t)col->size;
+	if (col->null[cur->row]) {
 		/* Oracle NULL => Lua nil */
 		lua_pushnil (L);
 		return 1;
@@ -1038,8 +999,8 @@ static int pushvalue (lua_State *L, cur_data *cur, int i) {
 		case SQLT_INT:
 		case SQLT_FLT:
 			if (cur->number_mode == NUMBER_EXACT)
-				return push_number_exact (L, cur, &(col->val.num));
-			lua_pushnumber (L, col->val.d);
+				return push_number_exact (L, cur, (const OCINumber *)v);
+			lua_pushnumber (L, *(double *)v);
 			break;
 		case SQLT_CHR:
 		case SQLT_RID:
@@ -1050,7 +1011,7 @@ static int pushvalue (lua_State *L, cur_data *cur, int i) {
 		case SQLT_VCS:
 		case SQLT_AFC:
 		case SQLT_AVC:
-			lua_pushlstring (L, (char *)(col->val.s), col->rlen);
+			lua_pushlstring (L, v, col->rlen[cur->row]);
 			break;
 #ifdef SQLT_DAT
 		case SQLT_DAT: {
@@ -1061,10 +1022,10 @@ static int pushvalue (lua_State *L, cur_data *cur, int i) {
 			sb2 year;
 			ub1 month, day;
 			const char *fmt;
-			OCIDateGetDate (&(col->val.date), &year, &month, &day);
+			OCIDateGetDate ((OCIDate *)v, &year, &month, &day);
 			fmt = (year < 0) ? "SYYYY-MM-DD HH24:MI:SS"
 			                 : "YYYY-MM-DD HH24:MI:SS";
-			ASSERT (L, OCIDateToText (cur->errhp, &(col->val.date),
+			ASSERT (L, OCIDateToText (cur->errhp, (OCIDate *)v,
 			        (const oratext *)fmt, (ub1)strlen (fmt), NULL, 0,
 				&buflen, buf), cur->errhp);
 			lua_pushstring (L, (char *)(buf));
@@ -1092,14 +1053,14 @@ static int pushvalue (lua_State *L, cur_data *cur, int i) {
 			const char *fmt;
 			/* sign only for BC years, as for DATE */
 			ASSERT (L, OCIDateTimeGetDate (OCI8_DTHNDL (conn, env), cur->errhp,
-				col->val.datetime, &year, &month, &day), cur->errhp);
+				*(OCIDateTime **)v, &year, &month, &day), cur->errhp);
 			if (col->type == SQLT_TIMESTAMP_TZ)
 				fmt = (year < 0) ? "SYYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM"
 				                 : "YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM";
 			else
 				fmt = (year < 0) ? "SYYYY-MM-DD HH24:MI:SS.FF6"
 				                 : "YYYY-MM-DD HH24:MI:SS.FF6";
-			ASSERT (L, OCIDateTimeToText (OCI8_DTHNDL (conn, env), cur->errhp, col->val.datetime,
+			ASSERT (L, OCIDateTimeToText (OCI8_DTHNDL (conn, env), cur->errhp, *(OCIDateTime **)v,
 				(const oratext *)fmt, (ub1)strlen (fmt), 6, NULL, 0, &buflen, buf),
 				cur->errhp);
 			lua_pushstring (L, (char *)(buf));
@@ -1119,7 +1080,7 @@ static int pushvalue (lua_State *L, cur_data *cur, int i) {
 			lua_pop (L, 1);
 			env = getenvfromconn (L, conn);
 			ASSERT (L, OCIIntervalToText (env->envhp, cur->errhp,
-				col->val.interval, col->lfprec, col->fsprec,
+				*(OCIInterval **)v, col->lfprec, col->fsprec,
 				buf, sizeof(buf) - 1, &len), cur->errhp);
 			while (len > 0 && buf[len - 1] == '\0')
 				len--;   /* in case resultlen counts a terminator */
@@ -1129,7 +1090,7 @@ static int pushvalue (lua_State *L, cur_data *cur, int i) {
 #endif
 #ifdef SQLT_VEC
 		case SQLT_VEC:
-			return push_vector (L, cur, col->val.vector);
+			return push_vector (L, cur, *(OCIVector **)v);
 #endif
 #ifdef SQLT_JSON
 		case SQLT_JSON:
@@ -1143,20 +1104,20 @@ static int pushvalue (lua_State *L, cur_data *cur, int i) {
 			lua_pop (L, 1);
 			env = getenvfromconn (L, conn);
 			/* JSON is defined as BLOB: UTF-8 text, read in bytes */
-			return read_lob (L, cur, conn, env, (OCILobLocator *)col->val.s,
+			return read_lob (L, cur, conn, env, *(OCILobLocator **)v,
 				col->type == SQLT_BLOB || OCI8_IS_JSON(col->type));
 		}
 #ifdef SQLT_IBFLOAT
 		case SQLT_IBFLOAT:
-			lua_pushnumber (L, (lua_Number)col->val.f);
+			lua_pushnumber (L, (lua_Number)*(float *)v);
 			break;
 		case SQLT_IBDOUBLE:
-			lua_pushnumber (L, (lua_Number)col->val.d);
+			lua_pushnumber (L, (lua_Number)*(double *)v);
 			break;
 #endif
 #ifdef SQLT_BOL
 		case SQLT_BOL:
-			lua_pushboolean (L, col->val.b != 0);
+			lua_pushboolean (L, *(ub1 *)v != 0);
 			break;
 #endif
 		default:
@@ -1166,40 +1127,44 @@ static int pushvalue (lua_State *L, cur_data *cur, int i) {
 }
 
 /*
-** Free the temporary LOBs of the current row. Expressions such as
-** TO_CLOB(...) or RPAD(clob, ...) deliver temporary LOBs, which live until
-** they are freed explicitly or the session ends; the next fetch would
-** overwrite the locator and orphan them. Best effort: errors are ignored.
+** Free the temporary LOBs of the rows of the block before row upto that are
+** not freed yet. Expressions such as TO_CLOB(...) or RPAD(clob, ...) deliver
+** temporary LOBs, which live until they are freed explicitly or the session
+** ends; the next fetch would overwrite the locators and orphan them. A
+** block holds up to one per row and LOB column. Best effort: errors are
+** ignored.
 */
-static void free_temp_lobs (lua_State *L, cur_data *cur) {
+static void free_temp_lobs (lua_State *L, cur_data *cur, ub4 upto) {
 	conn_data *conn;
 	env_data *env;
+	ub4 r, from;
 	int i;
 
-	if (!cur->lobs_held)
+	if (!cur->has_lobs || cur->freed >= upto)
 		return;
-	cur->lobs_held = 0;
+	from = cur->freed;
+	cur->freed = upto;
 	lua_rawgeti (L, LUA_REGISTRYINDEX, cur->conn);
 	conn = (conn_data *)lua_touserdata (L, -1);
 	lua_pop (L, 1);
 	if (conn == NULL || conn->closed)
 		return;   /* session gone: the server has dropped its temporary LOBs */
 	env = getenvfromconn (L, conn);
-	for (i = 0; i < cur->numcols; i++) {
-		column_data *col = &(cur->cols[i]);
-		boolean is_temp = 0;
-		/* JSON is fetched as BLOB; a stress test showed no temporary LOBs
-		   piling up even without this release, it is kept as a safeguard */
-		if ((col->type != SQLT_CLOB && col->type != SQLT_BLOB
-				&& !OCI8_IS_JSON(col->type))
-				|| col->null || col->val.s == NULL)
-			continue;
-		if (OCILobIsTemporary (env->envhp, cur->errhp,
-				(OCILobLocator *)col->val.s, &is_temp) == OCI_SUCCESS
-				&& is_temp)
-			OCILobFreeTemporary (conn->svchp, cur->errhp,
-				(OCILobLocator *)col->val.s);
-	}
+	for (r = from; r < upto; r++)
+		for (i = 0; i < cur->numcols; i++) {
+			column_data *col = &(cur->cols[i]);
+			OCILobLocator *loc;
+			boolean is_temp = 0;
+			/* JSON is fetched as BLOB; a stress test showed no temporary
+			   LOBs piling up even without this release, it is kept as a
+			   safeguard */
+			if (col->dtype != OCI_DTYPE_LOB || col->null[r])
+				continue;
+			loc = ((OCILobLocator **)col->buf)[r];
+			if (loc != NULL && OCILobIsTemporary (env->envhp, cur->errhp,
+					loc, &is_temp) == OCI_SUCCESS && is_temp)
+				OCILobFreeTemporary (conn->svchp, cur->errhp, loc);
+		}
 }
 
 /*
@@ -1209,8 +1174,9 @@ static void cur_nullify (lua_State *L, cur_data *cur) {
 	int i;
 	conn_data *conn;
 
-	/* temporary LOBs need the connection, so free them first */
-	free_temp_lobs (L, cur);
+	/* temporary LOBs need the connection, so free them first, also those
+	   of the rows of the block not read */
+	free_temp_lobs (L, cur, cur->nrows);
 
 	/* Deallocate buffers. */
 	for (i = 1; i <= cur->numcols; i++) {
@@ -1306,42 +1272,66 @@ end
 */
 static int cur_fetch (lua_State *L) {
 	cur_data *cur = getcursor (L);
-	sword status;
+	int i;
 
-	free_temp_lobs (L, cur);   /* those of the previous row */
-	status = OCIStmtFetch (cur->stmthp, cur->errhp, 1,
-		OCI_FETCH_NEXT, OCI_DEFAULT);
-
-	if (status == OCI_NO_DATA) {
-		/* No more rows: auto-close the cursor */
-		cur_nullify (L, cur);
-		lua_pushnil (L);
-		return 1;
-	} else if (status == OCI_SUCCESS_WITH_INFO) {
-		/* The row was fetched, with a warning (e.g. ORA-24347, NULL in
-		   an aggregate function), as SQL_SUCCESS_WITH_INFO in the ODBC
-		   driver. But a truncated column value (ORA-01406) also comes
-		   this way: its indicator is > 0 or -2, and pushvalue would give
-		   nil for it, so that stays an error. */
-		int i;
-		for (i = 0; i < cur->numcols; i++) {
-			sb2 ind = cur->cols[i].null;
-			if (ind > 0 || ind == -2) {
-				lua_pushnil (L);
-				lua_pushfstring (L, LUASQL_PREFIX"value of column %d was "
-					"truncated (ORA-01406)", i + 1);
-				return 2;
-			}
+	if (cur->row + 1 < cur->nrows)
+		cur->row++;   /* the next row of the block */
+	else {
+		/* a new block (of one row for most results, see BLOCK_BYTES) */
+		sword status;
+		ub4 got = 0;
+		/* the next fetch overwrites the locators of the block */
+		free_temp_lobs (L, cur, cur->nrows);
+		if (cur->last_block) {
+			/* OCI_NO_DATA came with the last block: auto-close */
+			cur_nullify (L, cur);
+			lua_pushnil (L);
+			return 1;
 		}
-	} else if (status != OCI_SUCCESS) {
-		/* Error */
-		return checkerr (L, status, cur->errhp);
+		cur->nrows = 0;
+		cur->row = 0;
+		cur->freed = 0;
+		status = OCIStmtFetch (cur->stmthp, cur->errhp, cur->rows,
+			OCI_FETCH_NEXT, OCI_DEFAULT);
+		if (status != OCI_NO_DATA && OCI8_FAILED (status))
+			/* Error. OCI reports no row of the block, so the rows of
+			   the block before a failing row are not delivered, and
+			   their temporary LOBs stay until the session ends (SQL*Plus
+			   with ARRAYSIZE behaves the same) */
+			return checkerr (L, status, cur->errhp);
+		/* OCI_NO_DATA may come with the last rows (a block not full) */
+		ASSERT (L, OCIAttrGet ((dvoid *)cur->stmthp, (ub4)OCI_HTYPE_STMT,
+			(dvoid *)&got, (ub4 *)0, (ub4)OCI_ATTR_ROWS_FETCHED,
+			cur->errhp), cur->errhp);
+		if (status == OCI_NO_DATA)
+			cur->last_block = 1;
+		if (got == 0) {
+			/* No more rows: auto-close the cursor */
+			cur_nullify (L, cur);
+			lua_pushnil (L);
+			return 1;
+		}
+		cur->nrows = got;
+	}
+	free_temp_lobs (L, cur, cur->row);   /* those of the rows before */
+
+	/* A block fetched with OCI_SUCCESS_WITH_INFO is a success, its rows
+	   come with a warning (e.g. ORA-24347, NULL in an aggregate
+	   function), as SQL_SUCCESS_WITH_INFO in the ODBC driver. But a
+	   truncated column value (ORA-01406) also comes this way: its
+	   indicator is > 0 or -2, and pushvalue would give nil for it, so
+	   that stays an error for its row. */
+	for (i = 0; i < cur->numcols; i++) {
+		sb2 ind = cur->cols[i].null[cur->row];
+		if (ind > 0 || ind == -2) {
+			lua_pushnil (L);
+			lua_pushfstring (L, LUASQL_PREFIX"value of column %d was "
+				"truncated (ORA-01406)", i + 1);
+			return 2;
+		}
 	}
 
-	cur->lobs_held = cur->has_lobs;
-
 	if (lua_istable (L, 2)) {
-		int i;
 		const char *opts = luaL_optstring (L, 3, "n");
 		if (strchr (opts, 'n') != NULL)
 			/* Copy values to numerical indices */
@@ -1365,7 +1355,6 @@ static int cur_fetch (lua_State *L) {
 		return 1; /* return table */
 	}
 	else {
-		int i;
 		luaL_checkstack (L, cur->numcols, LUASQL_PREFIX"too many columns");
 		for (i = 1; i <= cur->numcols; i++) {
 			int ret = pushvalue (L, cur, i);
@@ -1653,11 +1642,24 @@ static int setup_cursor (lua_State *L, cur_data *cur, conn_data *conn,
 		lua_pushstring (L, LUASQL_PREFIX"out of memory");
 		return 2;
 	}
-	/* define output variables */
+	/* describe all columns, then define them for a block of rows */
 	/* Oracle and Lua column indices ranges from 1 to numcols */
 	/* C array indices ranges from 0 to numcols-1 */
 	for (i = 1; i <= cur->numcols; i++) {
-		int ret = alloc_column_buffer (L, cur, i);
+		OCIParam *param = NULL;
+		int ret;
+		ASSERT (L, OCIParamGet (stmt, OCI_HTYPE_STMT, cur->errhp,
+			(dvoid **)&param, i), cur->errhp);
+		/* the parameter descriptor is released on every path; the
+		   column name is copied in describe_column before that */
+		ret = describe_column (L, cur, i, param);
+		OCIDescriptorFree (param, OCI_DTYPE_PARAM);
+		if (ret)
+			return ret;
+	}
+	cur->rows = block_rows (cur, conn);
+	for (i = 1; i <= cur->numcols; i++) {
+		int ret = define_column (L, cur, i, env, conn);
 		if (ret)
 			return ret;
 	}
@@ -1700,7 +1702,12 @@ static int create_cursor (lua_State *L, int o, conn_data *conn, OCIStmt *stmt,
 	cur->text = strdup (text); /* Stores the statement. For prepared statement, 
 	                              let's just pass empty string. */
 	cur->has_lobs = 0;
-	cur->lobs_held = 0;
+	cur->blocks = 0;
+	cur->last_block = 0;
+	cur->rows = 0;
+	cur->nrows = 0;
+	cur->row = 0;
+	cur->freed = 0;
 	cur->binds = LUA_NOREF;
 	lua_pushvalue (L, o);
 	cur->conn = luaL_ref (L, LUA_REGISTRYINDEX);
@@ -2663,8 +2670,10 @@ that many rows at every query, whatever the size of the result; very large
 values fail with `ORA-01019`. Values from 100 to a few thousand are
 sensible; 0 fetches each row on its own. When a query fails in the middle of
 its result, the rows fetched ahead with the failing row are not delivered.
-With a `LOB`, `JSON` or `VECTOR` column in the result OCI fetches each row on
-its own, whatever the option.
+A result with a `LOB`, `JSON` or `VECTOR` column is fetched in blocks of up
+to that many rows by the driver itself; a wide row gives fewer rows per
+block (the buffers of a block take at most 16 MB), 0 and 1 a block of one
+row.
 
 Option `lobprefetch` is the amount of data of a `CLOB`, `NCLOB`, `JSON` or
 `BLOB` value that OCI sends with its row, an integer from 0 to 2147483647

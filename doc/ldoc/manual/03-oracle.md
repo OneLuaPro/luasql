@@ -352,9 +352,9 @@ that many rows at every query, whatever the size of the result: with 1000,
 many short queries by `conn:execute` became about a quarter slower, and very
 large values fail even for small results with `ORA-01019` (unable to
 allocate memory). Values from 100 to a few thousand are sensible; `0`
-fetches each row on its own. With a `CLOB`, `NCLOB`, `BLOB`, `JSON` or
-`VECTOR` column in the result OCI fetches each row on its own, one round
-trip per row, whatever the option.
+fetches each row on its own. A result with a `CLOB`, `NCLOB`, `BLOB`, `JSON`
+or `VECTOR` column is fetched in blocks of rows by the driver itself, see
+below.
 
 Two consequences come from OCI and are kept as they are:
 
@@ -366,7 +366,53 @@ Two consequences come from OCI and are kept as they are:
   row are not delivered: with a prefetch of n, up to n rows before the
   failing one. If the failing row is among the rows fetched by the execute,
   already `conn:execute` or `stmt:execute` fails and no row arrives. The
-  error itself is always reported.
+  error itself is always reported. With `prefetch` 0 every row before the
+  failing one arrives.
+
+### Blocks of Rows
+
+OCI fetches the rows of a result with a `CLOB`, `NCLOB`, `BLOB`, `JSON` or
+`VECTOR` column one by one, whatever the option `prefetch`. The driver
+therefore fetches such a result in blocks of rows itself (array fetch): as
+many rows per round trip as `prefetch`, but the buffers of a block take at
+most 16 MB, so a wide row gives fewer rows per block. With a `VARCHAR2(4000)`
+column these are about 1000 rows, since the driver reserves 4 bytes per
+character. `prefetch` 0 or 1 fetches one row at a time. Other results are
+fetched as before. Measured on a local server with 2000 rows and `prefetch`
+100:
+
+| Column | one row at a time | in blocks |
+| ---- | ---- | ---- |
+| `JSON`, 30 characters | 2002 round trips, 0.19 ms per row | 22 round trips, 0.010 ms per row |
+| `JSON`, 8 KB | 2002 round trips, 0.42 ms per row | 22 round trips, 0.18 ms per row |
+| `VECTOR`, 3 dimensions | 2002 round trips, 0.19 ms per row | 22 round trips, 0.010 ms per row |
+| `VECTOR`, 1536 dimensions | 2002 round trips, 1.64 ms per row | 22 round trips, 1.45 ms per row |
+| `BLOB`, 4 KB | 4002 round trips, 0.59 ms per row | 2022 round trips, 0.40 ms per row |
+| `BLOB`, 4 KB, `lobprefetch` 32767 | 2002 round trips, 0.40 ms per row | 22 round trips, 0.22 ms per row |
+
+The value of a `CLOB`, `NCLOB` or `BLOB` is still read in a round trip of
+its own unless it comes with its row (see LOB Prefetch below). Over a
+network every round trip saved counts: with 5 ms per round trip, 2000 rows
+of small `JSON` take about 0.1 s instead of 10 s.
+
+A block changes four things:
+
+- **An error in a row** loses the rows of its block before it, as described
+  above for `prefetch`; with `prefetch` 0 every row before the error
+  arrives.
+- **A lost connection** fails at the first value that has to be read from
+  the server, a `CLOB`, `NCLOB` or `BLOB` that did not come with its row;
+  the rows of the block before it arrive.
+- **Temporary LOBs**, made by a function in the query such as `TO_CLOB(...)`,
+  are freed when the next row is fetched or the cursor is closed. A block
+  holds up to one per row and LOB column, so the temporary tablespace of the
+  session holds up to `prefetch` times their size. When a row of a block
+  fails, the temporary LOBs of the rows before it stay until the session
+  ends, since OCI reports none of these rows (SQL*Plus with `ARRAYSIZE`
+  behaves the same); with `prefetch` 0 none stay.
+- **The buffers of a block** are allocated at every such query, whatever the
+  size of the result: with 1000 rows of a `VARCHAR2(4000)` column about
+  16 MB.
 
 ### LOB Prefetch
 
@@ -385,7 +431,8 @@ executed afterwards. For `CLOB` and `NCLOB` it counts UTF-16 units, like
 two; 3000 emojis are 6000 units); for `BLOB` and `JSON` it counts bytes (the
 driver reads `JSON` as UTF-8 text in bytes). A value that fits needs no
 read round trip of its own; a larger value is read in round trips of its
-own, as with `0`. Measured on a local server with 2000 rows:
+own, as with `0`. Measured on a local server with 2000 rows, one row at a
+time:
 
 | Column | `lobprefetch` 0 | 32767 |
 | ---- | ---- | ---- |
@@ -399,9 +446,8 @@ Small `JSON` comes with its row even with `0`; for `JSON` of 40 KB and 1 MB
 the option changed neither round trips nor time. A size smaller than a
 small `JSON` value makes reading slower: `JSON` of 38 characters took 3
 round trips per row with `lobprefetch` 10 instead of 1 (measured in the
-stress test with 200 rows). The buffer serves one row at a time, since
-OCI fetches such rows one by one; no growth of memory was measured, also
-with 262144. `VECTOR` is not affected.
+stress test with 200 rows, one row at a time). In blocks the LOB data of all
+rows of a block comes in one round trip. `VECTOR` is not affected.
 
 The option is off by default because of a defect of OCI: reading a `CLOB`
 or `NCLOB` that is longer than the size fails with `ORA-22831` if the part
@@ -413,10 +459,10 @@ no size avoids it; with `0` it does not occur. SQL*Plus with
 the BMP, or whose values fit into the size. `BLOB` and `JSON` are not
 affected.
 
-Rows with a LOB column still cost one round trip each. For many small
-values, reading them as `VARCHAR2` in the SQL lets `prefetch` work again:
-2000 rows then took 20 round trips (0.23 ms per row for 1000 characters of
-a `CLOB`, 0.005 ms for a small `JSON`). With `MAX_STRING_SIZE = STANDARD` a
+A `CLOB` value that does not come with its row costs a round trip of its
+own. For many small values, reading them as `VARCHAR2` in the SQL avoids
+it: 2000 rows then took 20 round trips (0.23 ms per row for 1000 characters
+of a `CLOB`, 0.005 ms for a small `JSON`). With `MAX_STRING_SIZE = STANDARD` a
 `VARCHAR2` holds at most 4000 bytes, and Oracle reports an error rather
 than cut the text (measured):
 
@@ -550,6 +596,11 @@ common to all drivers, among them the handling of errors, are in the
 
 - **`conn:execute(sql, ...)` binds further arguments as parameters**; LuaSQL
   ignores them.
+- **Rows before an error can be lost.** `cur:fetch()` delivers rows that
+  were fetched ahead in blocks (option `prefetch`, see Large Results above).
+  When a row of a block fails, e.g. with a division by zero, the rows of the
+  same block before it are not delivered, only the error; with `prefetch` 0
+  every row before the error arrives. LuaSQL has no option `prefetch`.
 - **The messages of logon errors come in the language of the client**
   (`OCISessionBegin`), e.g. German on a German Windows; LuaSQL gives them in
   English (`OCILogon`). The `ORA-` code is the same.

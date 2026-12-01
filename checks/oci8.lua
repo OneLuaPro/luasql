@@ -1434,6 +1434,198 @@ ok, v = fetch1("SELECT LENGTHB(DBMS_LOB.SUBSTR(" .. euro2000 .. ", 1334)) FROM d
 check("DBMS_LOB.SUBSTR(c, 1334) of euro signs gives ORA-06502",
   not ok and tostring(v):find("ORA%-06502") ~= nil, tostring(v))
 
+print("-- blocks of rows (array fetch)")
+-- results with a LOB, JSON or VECTOR column are fetched in blocks of up
+-- to prefetch rows; in a function of its own (the main chunk is near
+-- the limit of 200 locals)
+;(function ()
+  -- round trips and temporary LOBs of this session (nil without access)
+  local function stat(name)
+    return scalar("SELECT m.value FROM v$mystat m JOIN v$statname n"
+      .. " ON n.statistic# = m.statistic# WHERE n.name = '" .. name .. "'")
+  end
+  local function trips() return stat("SQL*Net roundtrips to/from client") end
+  local function templobs()
+    return scalar("SELECT cache_lobs + nocache_lobs + abstract_lobs FROM v$temporary_lobs"
+      .. " WHERE sid = SYS_CONTEXT('USERENV', 'SID')") or 0
+  end
+  -- all rows of a query as tables, and the error that ended it
+  local function rows_of(c, ce)
+    local list = {}
+    if type(c) ~= "userdata" then return list, ce end
+    local row, fe = c:fetch({}, "n")
+    while row do
+      list[#list + 1] = row
+      row, fe = c:fetch({}, "n")
+    end
+    return list, fe
+  end
+  local function same(a, b)
+    if #a ~= #b then return false, #a .. " rows against " .. #b end
+    for ri = 1, #a do
+      for k = 1, math.max(#a[ri], #b[ri]) do
+        if a[ri][k] ~= b[ri][k] then
+          return false, string.format("row %d, column %d: %s against %s", ri, k,
+            tostring(a[ri][k]), tostring(b[ri][k]))
+        end
+      end
+    end
+    return true
+  end
+
+  -- temporary LOBs of this session before (earlier sections may leave
+  -- some until the session ends); the checks compare with it
+  local tbase = templobs()
+  info("temporary LOBs of the session before", tbase)
+  drop("lt_oci8_blk")
+  assert(exec("CREATE TABLE lt_oci8_blk (id NUMBER, c CLOB, j JSON, w VARCHAR2(4000))"))
+  assert(exec([[INSERT INTO lt_oci8_blk
+    SELECT LEVEL, TO_CLOB(RPAD('c' || LEVEL, 100, 'x')), JSON('{"a":' || LEVEL || '}'),
+           'w' || LEVEL
+    FROM dual CONNECT BY LEVEL <= 2500]]))
+  local function cval(id) return string.sub("c" .. id .. string.rep("x", 100), 1, 100) end
+
+  -- every value with blocks of 1, 7 and 100 rows (250 rows: the last
+  -- block is not full), by execute and by a prepared statement
+  local bstmt = assert(conn:prepare("SELECT id, c, j FROM lt_oci8_blk WHERE id <= :1 ORDER BY id"))
+  for _, pf in ipairs{ 0, 1, 7, 100 } do
+    assert(conn:setoption("prefetch", pf))
+    for _, way in ipairs{ "execute", "prepared" } do
+      local list, fe
+      if way == "execute" then
+        list, fe = rows_of(exec("SELECT id, c, j FROM lt_oci8_blk WHERE id <= 250 ORDER BY id"))
+      else
+        list, fe = rows_of(bstmt:execute{ {250, T.int} })
+      end
+      local goodrows = #list == 250 and fe == nil
+      for ri = 1, #list do
+        local row = list[ri]
+        if row[1] ~= ri or row[2] ~= cval(ri) or row[3] ~= '{"a":' .. ri .. '}' then
+          goodrows = false
+        end
+      end
+      check(string.format("prefetch %d, %s: 250 CLOB and JSON rows, all values", pf, way),
+        goodrows, (fe or "") .. " " .. #list .. " rows")
+    end
+  end
+  bstmt:close()
+
+  -- round trips: JSON rows now follow prefetch
+  local t0 = trips()
+  if t0 then
+    assert(conn:setoption("prefetch", 0))
+    rows_of(exec("SELECT id, j FROM lt_oci8_blk WHERE id <= 250"))
+    local t1 = trips()
+    assert(conn:setoption("prefetch", 100))
+    rows_of(exec("SELECT id, j FROM lt_oci8_blk WHERE id <= 250"))
+    local t2 = trips()
+    info("round trips of 250 JSON rows, prefetch 0 and 100", (t1 - t0) .. ", " .. (t2 - t1))
+    check("JSON rows: prefetch 100 needs at most 10 round trips for 250 rows",
+      t2 - t1 <= 10 and t1 - t0 >= 250, (t1 - t0) .. ", " .. (t2 - t1))
+    -- the limit of a block: VARCHAR2(4000) takes 16000 bytes per row, so
+    -- at most about 1000 rows per block, whatever prefetch
+    assert(conn:setoption("prefetch", 100000))
+    local t3 = trips()
+    rows_of(exec("SELECT id, j FROM lt_oci8_blk"))
+    local t4 = trips()
+    local wide = rows_of(exec("SELECT id, j, w FROM lt_oci8_blk"))
+    local t5 = trips()
+    info("round trips of 2500 rows, prefetch 100000, narrow and with VARCHAR2(4000)",
+      (t4 - t3) .. ", " .. (t5 - t4))
+    check("a row with VARCHAR2(4000) gives blocks of about 1000 rows (16 MB)",
+      #wide == 2500 and (t5 - t4) - (t4 - t3) >= 2, (t4 - t3) .. ", " .. (t5 - t4))
+  else
+    info("round trips", "skipped: no access to V$MYSTAT")
+  end
+  assert(conn:setoption("prefetch", 100))
+
+  -- every column type in a result with a CLOB column: blocks of 3 (7 rows,
+  -- the last block not full) read the same as one row at a time, in both
+  -- modes of numbers
+  local alltypes = [[SELECT id, 'v' || id, CAST('c' || id AS CHAR(4)),
+      CAST(UNISTR('\20AC') || id AS NVARCHAR2(10)), HEXTORAW('0A0B' || LPAD(id, 2, '0')),
+      DATE '2026-01-01' + id, TIMESTAMP '2026-01-01 12:00:00.5' + NUMTODSINTERVAL(id, 'SECOND'),
+      TIMESTAMP '2026-01-01 12:00:00 +01:00' + NUMTODSINTERVAL(id, 'MINUTE'),
+      CAST(TIMESTAMP '2026-01-01 12:00:00' AS TIMESTAMP WITH LOCAL TIME ZONE),
+      NUMTOYMINTERVAL(id, 'MONTH'), NUMTODSINTERVAL(id, 'SECOND'),
+      TO_BINARY_FLOAT(id / 4), TO_BINARY_DOUBLE(id / 3), id / 7, id > 3, ROWID,
+      c, j, TO_VECTOR('[1,2,' || id || ']', 3, FLOAT32)
+    FROM lt_oci8_blk WHERE id <= 7 ORDER BY id]]
+  for _, mode in ipairs{ "float", "exact" } do
+    assert(conn:setoption("numbers", mode))
+    assert(conn:setoption("prefetch", 0))
+    local one, eone = rows_of(exec(alltypes))
+    assert(conn:setoption("prefetch", 3))
+    local three, ethree = rows_of(exec(alltypes))
+    local equal, why = same(one, three)
+    check("numbers " .. mode .. ": all column types read the same in blocks of 3 as one by one",
+      #one == 7 and eone == nil and ethree == nil and equal, eone or ethree or why)
+  end
+  assert(conn:setoption("numbers", "float"))
+  assert(conn:setoption("prefetch", 100))
+
+  -- an error in a row: the rows of its block before it are not delivered;
+  -- with prefetch 0 every row before it arrives; no temporary LOB stays
+  local function failing(k)
+    return "SELECT LEVEL, TO_CLOB('x' || LEVEL), 1 / (LEVEL - " .. k .. ")"
+      .. " FROM dual CONNECT BY LEVEL <= 250"
+  end
+  for _, case in ipairs{ {150, 100, 100}, {150, 0, 149}, {50, 100, 0} } do
+    local k, pf, want = case[1], case[2], case[3]
+    assert(conn:setoption("prefetch", pf))
+    local c, ce = exec(failing(k))
+    local list, fe = rows_of(c, ce)
+    if type(c) == "userdata" then c:close() end
+    check(string.format("error in row %d, prefetch %d: %d rows, then ORA-01476", k, pf, want),
+      #list == want and tostring(fe):find("ORA%-01476") ~= nil,
+      #list .. " rows, " .. tostring(fe))
+  end
+  assert(conn:setoption("prefetch", 100))
+  -- OCI reports no row of a failing block, so the temporary LOBs of its
+  -- rows before the error stay until the session ends: 49 of the error
+  -- in row 150 and 49 of the error in row 50 (SQL*Plus with ARRAYSIZE 100
+  -- the same); if this check fails, OCI has changed
+  local kept = templobs() - tbase
+  check("an error in a block keeps the temporary LOBs of its rows before it (OCI): 98",
+    kept == 98, kept)
+  tbase = templobs()
+
+  -- close in the middle of a block: the temporary LOBs of all its rows
+  -- are freed; a prepared statement executed again reads all rows
+  local tsql = "SELECT LEVEL, RPAD(TO_CLOB('x'), 100, 'x') FROM dual CONNECT BY LEVEL <= :1"
+  local tstmt = assert(conn:prepare(tsql))
+  local tc = assert(tstmt:execute{ {250, T.int} })
+  tc:fetch()
+  local held = templobs() - tbase
+  info("temporary LOBs after the first row of a block of 100", held)
+  check("temporary LOBs of a block: at most one per row", held <= 100, held)
+  for _ = 2, 150 do tc:fetch() end
+  tc:close()
+  check("close in the middle of a block frees its temporary LOBs", templobs() == tbase,
+    templobs())
+  local again = rows_of(tstmt:execute{ {250, T.int} })
+  local goodt = #again == 250
+  for ri = 1, #again do
+    if again[ri][1] ~= ri or again[ri][2] ~= string.rep("x", 100) then goodt = false end
+  end
+  check("prepared statement executed again after the close: 250 rows", goodt, #again)
+  check("no temporary LOB after reading to the end", templobs() == tbase, templobs())
+  tstmt:close()
+
+  -- OCI_SUCCESS_WITH_INFO (ORA-24347, NULL in an aggregate) for a block
+  assert(conn:setoption("prefetch", 100))
+  local agg = rows_of(exec([[SELECT g, TO_CLOB('g' || g), SUM(v) FROM
+      (SELECT MOD(LEVEL, 5) g, CASE WHEN LEVEL = 3 THEN NULL ELSE LEVEL END v
+         FROM dual CONNECT BY LEVEL <= 20)
+    GROUP BY g ORDER BY g]]))
+  local gooda = #agg == 5
+  for ri = 1, #agg do
+    if agg[ri][1] ~= ri - 1 or agg[ri][2] ~= "g" .. (ri - 1) then gooda = false end
+  end
+  check("ORA-24347 in a block: all 5 rows", gooda, #agg)
+  drop("lt_oci8_blk")
+end)()
+
 print("-- logon without a password, proxy")
 do
   local cnp, en = env:connect(args.connect, args.user)

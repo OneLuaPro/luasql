@@ -130,7 +130,30 @@ return {
       rowError = "ORA%-01476",
       errorBlock = "OCI drops the prefetched rows of the block that"
          .. " contains the failing row",
+      -- lobErrorMidBlock: luasql.oci8 fetches results with a LOB, JSON
+      -- or VECTOR column in blocks of rows itself; when a row of a block
+      -- fails, OCI reports none of its rows, so the temporary LOBs of the
+      -- rows before the error stay until the session ends (SQL*Plus with
+      -- ARRAYSIZE the same; decided as a limit by luasql-devel-api,
+      -- 1 December 2026).
+      tempLobCounter = "temp lobs",
+      lobErrorTemps = "OCI returns no locator for the rows of a failing"
+         .. " block; their temporary LOBs stay on the server until the"
+         .. " session ends",
    },
+   -- lobErrorMidBlock: rows 1 to the second %d with a temporary CLOB,
+   -- the first %d fails with ORA-01476 (division by zero).
+   prefetchLobErrorLiteral = "SELECT level, TO_CLOB('x' || level),"
+      .. " 1 / (level - %d) FROM dual CONNECT BY level <= %d",
+   -- blockTakesValue: :1 rows with a JSON value (fetched in blocks).
+   prefetchJsonRowsQuery = "SELECT level, JSON('{\"a\":' || level"
+      .. " || '}') FROM dual CONNECT BY level <= :1",
+   -- wideBlockRows: %d rows with a VARCHAR2(4000) and a JSON value; the
+   -- driver reserves 4 bytes per character, so a block of 16 MB holds
+   -- about 1000 such rows, whatever prefetch.
+   prefetchWideRowsLiteral = "SELECT level, RPAD('w', 4000, 'w'),"
+      .. " JSON('{\"a\":' || level || '}') FROM dual"
+      .. " CONNECT BY level <= %d",
    -- Rows 1, 2, 3, ... up to the second %d, the first %d fails with
    -- ORA-01476 (division by zero).
    prefetchErrorLiteral = "SELECT CASE WHEN level = %d THEN 1 / (level -"
@@ -181,21 +204,21 @@ return {
       .. " (:1, EMPTY_CLOB(), EMPTY_CLOB(), EMPTY_BLOB(), NULL)",
    lobPrefetchTempQuery = "SELECT RPAD(TO_CLOB('x'), 100, 'x')"
       .. " FROM dual CONNECT BY level <= :1",
-   -- Round trips per row, measured by luasql-devel-oci8 (2000 rows,
-   -- 29 November 2026): a CLOB from a table 2 with lobprefetch 0, 1
-   -- with 32767; a temporary CLOB made in the query 3 and 2 (the third
-   -- presumably releases the temporary LOB; not measured). Small JSON
-   -- (38 characters) and a CLOB of 100 characters, 200 rows, Patch #1
-   -- v3 (JSON read as BLOB), probe of 30 November 2026: JSON 1.01 per
-   -- row with 0 and with 32767 (OCI sends it with the row anyway), 3.02
-   -- with 10 (it no longer comes with the row and is read as a LOB);
-   -- CLOB 2.02 with 0 and with 10, 1.01 with 32767. The room takes the
-   -- round trips of the execute itself.
+   -- Round trips per row with blocks of rows (luasql.oci8 fetches
+   -- results with a LOB or JSON column in blocks of prefetch rows),
+   -- 200 rows, prefetch 100, probe of 1 December 2026 with Patch #1 v3
+   -- of arrayfetch-oci8: a CLOB of 100 characters from a table 1.025
+   -- with lobprefetch 0 and 10, 0.025 with 32767 (the value comes with
+   -- its row); a temporary CLOB made in the query 2.025 with 0 and 10,
+   -- 1.025 with 32767; small JSON (38 characters) 0.025 with 0 and
+   -- 32767, 2.025 with 10 (below its size it is read as a LOB). No
+   -- temporary LOB left. The room takes the round trips of the execute
+   -- itself.
    lobPrefetchRoundTrips = {
       rows = 200,
-      clob = { off = { 1.8, 2.3 }, on = { 0.9, 1.3 } },
-      temp = { off = { 2.8, 3.3 }, on = { 1.8, 2.3 } },
-      json = { off = { 0.9, 1.3 }, on = { 0.9, 1.3 }, overSize = 2.1 },
+      clob = { off = { 0.9, 1.3 }, on = { 0, 0.1 } },
+      temp = { off = { 1.8, 2.3 }, on = { 0.9, 1.3 } },
+      json = { off = { 0, 0.1 }, on = { 0, 0.1 }, overSize = 2.1 },
    },
    -- Fixed result types: a bind of another type is converted by the
    -- server instead of changing the type of the result column.

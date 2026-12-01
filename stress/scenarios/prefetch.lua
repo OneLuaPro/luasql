@@ -64,6 +64,19 @@
 --                    round trips of each execute follow the value at
 --                    that execute; skipped without a value that
 --                    switches it on
+--   lobErrorMidBlock as errorMidBlock, with a temporary CLOB in every
+--                    row: the rows before the error with their number
+--                    and a value, then the error; temporary LOBs that
+--                    the failing block leaves on the server are the
+--                    limit backend.prefetchLimits.lobErrorTemps, at most
+--                    prefetch - 1, none with prefetch 0 and 1
+--   blockTakesValue  as stmtTakesValue, over rows with a JSON column
+--                    (a client library may fetch such results in
+--                    blocks of its own)
+--   wideBlockRows    2500 rows with a wide text and a JSON column and
+--                    prefetch 100000: every row exactly once, in order,
+--                    no counter grows (a block of wide rows may hold
+--                    fewer rows than prefetch)
 --
 -- Which value a query uses is seen in the round trips of the test
 -- session (backend.roundTripQuery, read on the admin connection): with
@@ -86,6 +99,15 @@
 -- prefetch included. The valid values must not stop a call between the
 -- set and the restore (e.g. a call time limit of 60000 ms, never a few
 -- ms).
+--
+-- Backend keys of the results with a LOB or JSON column:
+-- prefetchLobErrorLiteral (%d the failing row, %d the rows; columns
+-- the row number and a temporary CLOB); prefetchLimits.tempLobCounter
+-- (label of the server counter of temporary LOBs) and
+-- prefetchLimits.lobErrorTemps (reason: temporary LOBs a failing block
+-- leaves; without it any growth fails); prefetchJsonRowsQuery (:1 rows:
+-- the row number and a JSON value); prefetchWideRowsLiteral (%d rows:
+-- the row number, a wide text and a JSON value).
 --
 -- Backend keys of the LOB option: lobPrefetchOption (its name, e.g.
 -- "lobprefetch"); lobPrefetchOnSize (optional: the value that switches
@@ -160,6 +182,11 @@ local rowsBeforeChange = 10
 local slowValue, fastValue = 1, 1000
 local minSlowTrips = 50
 local maxFastTrips = 5
+
+-- wideBlockRows: rows and the prefetch value, more rows than a block
+-- of wide rows may hold.
+local wideRows = 2500
+local wideValue = 100000
 
 -- LOB rows: row k has k * lobRowSize characters (CLOB) or bytes
 -- (BLOB); a cursor of lobRows is closed after lobCloseAfter rows. BLOB
@@ -962,6 +989,134 @@ local function lobStmtTakesValueCase(ctx)
    expect(ok, tostring(err))
 end
 
+-- Cases of results with a LOB or JSON column, which a client library
+-- may fetch in blocks of rows of its own.
+
+-- Reads rows 1 .. count, then expects the end of the result: column 1
+-- is the row number, no other column is NULL.
+local function readFilledRows(cur, count)
+   local columns = #cur:getcolnames()
+   for k = 1, count do
+      local row, err = cur:fetch({}, "n")
+      if row == nil then
+         error(string.format("row %d: %s", k,
+                             tostring(err or "end of result")), 0)
+      end
+      if row[1] ~= k then
+         error(string.format("row %d: got %s", k, tostring(row[1])), 0)
+      end
+      for i = 2, columns do
+         if row[i] == nil then
+            error(string.format("row %d, column %d: NULL", k, i), 0)
+         end
+      end
+   end
+   local row, err = cur:fetch({}, "n")
+   expect(row == nil, string.format("more than %d rows", count))
+   expect(err == nil, "fetch at the end: " .. tostring(err))
+end
+
+-- As errorMidBlock, with a temporary CLOB in every row. The temporary
+-- LOBs a failing block leaves on the server (counter
+-- prefetchLimits.tempLobCounter) are the limit
+-- prefetchLimits.lobErrorTemps, at most prefetch - 1 per error; without
+-- the key, and with prefetch 0 and 1, the counter must stay.
+local function lobErrorMidBlockCase(ctx)
+   local limits = ctx.backend.prefetchLimits or {}
+   local tempCounter = limits.tempLobCounter
+   local sql = string.format(ctx.backend.prefetchLobErrorLiteral, errorRow,
+                             errorRows)
+   local short, kept = {}, {}
+   forEachValue(ctx, errorValues, function(value)
+      local before = counters(ctx)
+      local cur, err = ctx.testConn:execute(sql)
+      local rows = 0
+      if cur then
+         local row
+         row, err = cur:fetch({}, "n")
+         while row ~= nil do
+            rows = rows + 1
+            expect(row[1] == rows, string.format("row %d: got %s", rows,
+                                                 tostring(row[1])))
+            expect(type(row[2]) == "string",
+                   string.format("row %d: LOB value %s", rows,
+                                 describeLob(row[2])))
+            row, err = cur:fetch({}, "n")
+         end
+      end
+      expect(err ~= nil, string.format("normal end after %d rows, expected"
+                .. " an error in row %d", rows, errorRow))
+      if limits.rowError then
+         expect(tostring(err):find(limits.rowError),
+                "unexpected error: " .. trimmed(err))
+      end
+      expect(rows < errorRow, string.format("%d rows before the error in"
+                .. " row %d", rows, errorRow))
+      if cur then
+         pcall(cur.close, cur)
+      end
+      local allowed = {}
+      if tempCounter and limits.lobErrorTemps and value > 1 then
+         allowed[tempCounter] = value - 1
+      end
+      local growth = expectCounters(ctx, before, "after the error", allowed)
+      local grown = tempCounter and growth[tempCounter] or 0
+      if grown > 0 then
+         kept[#kept + 1] = string.format("%d with prefetch %d", grown, value)
+      end
+      if rows < errorRow - 1 then
+         short[#short + 1] = string.format("%d with prefetch %d", rows,
+                                           value)
+      end
+   end)
+   local reasons = {}
+   if #short > 0 then
+      reasons[#reasons + 1] = string.format(
+         "%s; rows before the error in row %d: %s",
+         limits.errorBlock or "rows lost", errorRow,
+         table.concat(short, ", "))
+   end
+   if #kept > 0 then
+      reasons[#reasons + 1] = string.format("%s; temporary LOBs left: %s",
+                                            limits.lobErrorTemps,
+                                            table.concat(kept, ", "))
+   end
+   if #reasons > 0 then
+      return "limit", table.concat(reasons, "; ")
+   end
+end
+
+-- As stmtTakesValue, over rows with a JSON column.
+local function blockTakesValueCase(ctx)
+   local conn = ctx.testConn
+   local stmt = check(conn:prepare(ctx.backend.prefetchJsonRowsQuery), nil,
+                      "prepare")
+   local ok, err = pcall(function()
+      setPrefetch(conn, slowValue)
+      local before = roundTrips(ctx)
+      readFilledRows(executeStatement(ctx, stmt, tripRows), tripRows)
+      expectTrips(ctx, before, "execute with prefetch " .. slowValue,
+                  minSlowTrips, nil)
+      setPrefetch(conn, fastValue)
+      before = roundTrips(ctx)
+      readFilledRows(executeStatement(ctx, stmt, tripRows), tripRows)
+      expectTrips(ctx, before, "execute with prefetch " .. fastValue, nil,
+                  maxFastTrips)
+   end)
+   closeObject(stmt, "statement")
+   expect(ok, tostring(err))
+end
+
+-- Wide rows with a JSON column and a large prefetch value.
+local function wideBlockRowsCase(ctx)
+   local conn = ctx.testConn
+   setPrefetch(conn, wideValue)
+   local before = counters(ctx)
+   local sql = string.format(ctx.backend.prefetchWideRowsLiteral, wideRows)
+   readFilledRows(check(conn:execute(sql), nil, "execute"), wideRows)
+   expectCounters(ctx, before, "after the rows")
+end
+
 local caseList = {
    { name = "optionValues", run = optionValuesCase },
    { name = "rowsExecute", run = rowsExecuteCase },
@@ -985,6 +1140,12 @@ local caseList = {
      needs = { "lobPrefetchOption", "lobPrefetchTableCreate",
                "lobPrefetchTableDrop", "lobPrefetchInsert",
                "lobPrefetchSelect", "lobPrefetchRoundTrips" } },
+   { name = "lobErrorMidBlock", run = lobErrorMidBlockCase,
+     needs = { "prefetchLobErrorLiteral" } },
+   { name = "blockTakesValue", run = blockTakesValueCase,
+     usesPrepare = true, needs = { "prefetchJsonRowsQuery" } },
+   { name = "wideBlockRows", run = wideBlockRowsCase,
+     needs = { "prefetchWideRowsLiteral" } },
 }
 
 -- Returns why a case or phase is skipped, or nil.
