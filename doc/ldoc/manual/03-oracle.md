@@ -1,9 +1,10 @@
 # Oracle
 
 The driver `luasql.oci8` connects to Oracle databases through OCI, the
-Oracle Call Interface. It has been tested with Oracle AI Database 26ai Free
-23.26.3 and Oracle Instant Client 23 on Windows; the data types `BOOLEAN`
-and `VECTOR` need Oracle 23ai, `JSON` needs 21c.
+Oracle Call Interface. It has been tested, and the numbers in this topic
+were measured, with a local Oracle AI Database 26ai Free 23.26.3 and Oracle
+Instant Client 23.26 on Windows; the data types `BOOLEAN` and `VECTOR` need
+Oracle 23ai, `JSON` needs 21c.
 
 ## Setup
 
@@ -58,7 +59,7 @@ the client itself, such as `ORA-12154`. Programs should look at the code
 
 Without user and password, `env:connect(source)` (also with `nil` or `""`
 for both) logs on with **external credentials**. Oracle Net decides what
-they are; measured with Oracle 23ai on Windows:
+they are; measured on Windows:
 
 - **Operating system** (Windows): the server knows a user named after the
   Windows user with the prefix `OPS$` (parameter `OS_AUTHENT_PREFIX`), e.g.
@@ -91,7 +92,7 @@ match the entry, here the net service name `SALES`. With
 used: a connect string without an entry in the wallet fails with
 `ORA-01017`. The Basic Light package reads such wallets.
 
-A user without a password fails with `ORA-01005`, as before.
+A user without a password fails with `ORA-01005`.
 
 **Take care:** a program that reads user and password from environment
 variables and finds neither does not fail with `ORA-01017` but logs on as
@@ -254,7 +255,7 @@ round trip per row, whatever the option `prefetch`. For many small vectors
 `VECTOR_SERIALIZE` in the SQL is much faster, as long as the text fits into
 a `VARCHAR2` (4000 bytes with `MAX_STRING_SIZE = STANDARD`): 2000 rows of
 three dimensions took 0.18 ms per row directly and 0.005 ms through
-`VECTOR_SERIALIZE` (measured on a local server).
+`VECTOR_SERIALIZE` (measured).
 
 A vector is written by binding its text as a plain string; Oracle converts
 it for the column:
@@ -293,8 +294,8 @@ rules are in the @{02-prepared-statements.md|topic on prepared statements}):
   column 1 or 0, a `VARCHAR2` column the text. A `BOOLEAN` parameter of a
   PL/SQL procedure or function also works when called from SQL
   (`SELECT f(:b) FROM dual`), but not in a PL/SQL block: `BEGIN p(:b); END;`
-  fails with `PLS-00306`, since PL/SQL does not convert the text. Measured
-  on Oracle 23ai, a comparison makes the boolean in the block:
+  fails with `PLS-00306`, since PL/SQL does not convert the text. A
+  comparison makes the boolean in the block (measured):
   `BEGIN p(:b = '1'); END;`.
 - **Vectors** are bound as text, at most 32767 bytes (see Vectors above).
 - **`T.time`** is bound as text, since Oracle has no `TIME` type; the target
@@ -305,7 +306,7 @@ rules are in the @{02-prepared-statements.md|topic on prepared statements}):
   fails with `ORA-01861`. `{"2026-11-07", T.date}` does not depend on it.
 - **`T.binary`** is bound as `RAW` (`SQLT_BIN`), above 32767 bytes as
   `LONG RAW` (`SQLT_LBI`), without a LOB object. How much Oracle takes
-  depends on where the value goes (measured with Oracle 23ai Free,
+  depends on where the value goes (measured with
   `MAX_STRING_SIZE = STANDARD`): `INSERT` and `UPDATE` of a `BLOB` column
   take any size up to 2 GB - 1 (the limit of OCI), and 64 MB took about 2
   seconds; a `RAW` column takes its declared size, at most 2000 bytes with
@@ -324,7 +325,6 @@ rules are in the @{02-prepared-statements.md|topic on prepared statements}):
   for `CLOB` and `NCLOB` columns among themselves; binding the JSON text as
   `T.binary` fails the same way. Ways out: put the `JSON` column before the
   other long values in the SQL, or write it with a statement of its own.
-  Measured with client 23.26 and server 26ai Free 23.26.3.
 - **Two spellings of one name** in a table, e.g. `{a = 1, A = 2}`, both
   bind to the placeholder `:a`, since Oracle ignores the case. Which value
   wins is random (the order of a Lua table).
@@ -344,8 +344,8 @@ print(conn:getoption("prefetch"))   --> 1000
 ```
 
 It applies to queries executed afterwards, by `conn:execute` and by
-prepared statements. Measured on a local server, 100 000 rows took 8 s with
-the OCI default, 0.3 s with 100 and 0.15 s with 1000.
+prepared statements. 100 000 rows took 8 s with the OCI default, 0.3 s
+with 100 and 0.15 s with 1000 (measured).
 
 The value is an integer from 0 to 2147483647. OCI allocates the buffer for
 that many rows at every query, whatever the size of the result: with 1000,
@@ -378,17 +378,17 @@ many rows per round trip as `prefetch`, but the buffers of a block take at
 most 16 MB, so a wide row gives fewer rows per block. With a `VARCHAR2(4000)`
 column these are about 1000 rows, since the driver reserves 4 bytes per
 character. `prefetch` 0 or 1 fetches one row at a time. Other results are
-fetched as before. Measured on a local server with 2000 rows and `prefetch`
-100:
+fetched as before. Measured with 2000 rows and `prefetch` 100:
 
-| Column | one row at a time | in blocks |
-| ---- | ---- | ---- |
-| `JSON`, 30 characters | 2002 round trips, 0.19 ms per row | 22 round trips, 0.010 ms per row |
-| `JSON`, 8 KB | 2002 round trips, 0.42 ms per row | 22 round trips, 0.18 ms per row |
-| `VECTOR`, 3 dimensions | 2002 round trips, 0.19 ms per row | 22 round trips, 0.010 ms per row |
-| `VECTOR`, 1536 dimensions | 2002 round trips, 1.64 ms per row | 22 round trips, 1.45 ms per row |
-| `BLOB`, 4 KB | 4002 round trips, 0.59 ms per row | 2022 round trips, 0.40 ms per row |
-| `BLOB`, 4 KB, `lobprefetch` 32767 | 2002 round trips, 0.40 ms per row | 22 round trips, 0.22 ms per row |
+<table>
+<tr><th>Column</th><th>one row at a time</th><th>in blocks</th></tr>
+<tr><td><code>JSON</code>, 30 characters</td><td>2002 round trips, 0.19 ms per row</td><td>22 round trips, 0.010 ms per row</td></tr>
+<tr><td><code>JSON</code>, 8 KB</td><td>2002 round trips, 0.42 ms per row</td><td>22 round trips, 0.18 ms per row</td></tr>
+<tr><td><code>VECTOR</code>, 3 dimensions</td><td>2002 round trips, 0.19 ms per row</td><td>22 round trips, 0.010 ms per row</td></tr>
+<tr><td><code>VECTOR</code>, 1536 dimensions</td><td>2002 round trips, 1.64 ms per row</td><td>22 round trips, 1.45 ms per row</td></tr>
+<tr><td><code>BLOB</code>, 4 KB</td><td>4002 round trips, 0.59 ms per row</td><td>2022 round trips, 0.40 ms per row</td></tr>
+<tr><td><code>BLOB</code>, 4 KB, <code>lobprefetch</code> 32767</td><td>2002 round trips, 0.40 ms per row</td><td>22 round trips, 0.22 ms per row</td></tr>
+</table>
 
 The value of a `CLOB`, `NCLOB` or `BLOB` is still read in a round trip of
 its own unless it comes with its row (see LOB Prefetch below). Over a
@@ -409,7 +409,10 @@ A block changes four things:
   session holds up to `prefetch` times their size. When a row of a block
   fails, the temporary LOBs of the rows before it stay until the session
   ends, since OCI reports none of these rows (SQL*Plus with `ARRAYSIZE`
-  behaves the same); with `prefetch` 0 none stay.
+  behaves the same); with `prefetch` 0 none stay. Each such error leaves up
+  to `prefetch` − 1 temporary LOBs per LOB column, and they add up without a
+  bound within the session: with `prefetch` 100, 20 errors left 980 (49
+  each).
 - **The buffers of a block** are allocated at every such query, whatever the
   size of the result: with 1000 rows of a `VARCHAR2(4000)` column about
   16 MB.
@@ -431,16 +434,16 @@ executed afterwards. For `CLOB` and `NCLOB` it counts UTF-16 units, like
 two; 3000 emojis are 6000 units); for `BLOB` and `JSON` it counts bytes (the
 driver reads `JSON` as UTF-8 text in bytes). A value that fits needs no
 read round trip of its own; a larger value is read in round trips of its
-own, as with `0`. Measured on a local server with 2000 rows, one row at a
-time:
+own, as with `0`. Measured with 2000 rows, one row at a time:
 
-| Column | `lobprefetch` 0 | 32767 |
-| ---- | ---- | ---- |
-| `CLOB`, 100 bytes | 0.32 ms per row | 0.18 ms per row |
-| `CLOB`, 32000 bytes | 1.55 ms per row | 0.83 ms per row |
-| `BLOB`, 4096 bytes | 0.50 ms per row | 0.35 ms per row |
-| `JSON`, 8 KB | 0.49 ms per row | 0.49 ms per row |
-| `JSON`, 40 KB | 1.3 ms per row | 1.3 ms per row |
+<table>
+<tr><th>Column</th><th><code>lobprefetch</code> 0</th><th>32767</th></tr>
+<tr><td><code>CLOB</code>, 100 bytes</td><td>0.32 ms per row</td><td>0.18 ms per row</td></tr>
+<tr><td><code>CLOB</code>, 32000 bytes</td><td>1.55 ms per row</td><td>0.83 ms per row</td></tr>
+<tr><td><code>BLOB</code>, 4096 bytes</td><td>0.50 ms per row</td><td>0.35 ms per row</td></tr>
+<tr><td><code>JSON</code>, 8 KB</td><td>0.49 ms per row</td><td>0.49 ms per row</td></tr>
+<tr><td><code>JSON</code>, 40 KB</td><td>1.3 ms per row</td><td>1.3 ms per row</td></tr>
+</table>
 
 Small `JSON` comes with its row even with `0`; for `JSON` of 40 KB and 1 MB
 the option changed neither round trips nor time. A size smaller than a
@@ -454,10 +457,9 @@ or `NCLOB` that is longer than the size fails with `ORA-22831` if the part
 sent with the row ends inside a character outside the BMP, between the two
 UTF-16 units of an emoji, say. Whether that happens depends on the text, so
 no size avoids it; with `0` it does not occur. SQL*Plus with
-`SET LOBPREFETCH` fails the same way (measured with client 23.26 and server
-26ai Free 23.26.3). Set the option for columns without characters outside
-the BMP, or whose values fit into the size. `BLOB` and `JSON` are not
-affected.
+`SET LOBPREFETCH` fails the same way (measured). Set the option for columns
+without characters outside the BMP, or whose values fit into the size.
+`BLOB` and `JSON` are not affected.
 
 A `CLOB` value that does not come with its row costs a round trip of its
 own. For many small values, reading them as `VARCHAR2` in the SQL avoids
@@ -488,7 +490,7 @@ print(conn:getoption("calltimeout"))   --> 5000
 The value is an integer from 0 to 4294967295; `0`, the default, means no
 limit. A call over the limit fails with `ORA-03156`. What remains of the
 connection is decided by OCI, which then has another `calltimeout` to clean
-up (measured with Oracle 23ai):
+up (measured):
 
 - If the server stops the call within that time, e.g. a loop in PL/SQL or a
   long query, the connection stays usable and an open transaction stays
@@ -560,7 +562,6 @@ These come from Oracle or OCI, not from the driver, and are kept as they are:
   bind integers as Lua integers or as `T.int`.
 - A timestamp parameter has no time zone: a value read from a
   `TIMESTAMP WITH TIME ZONE` column cannot be bound back as it is.
-- `T.time` is bound as text; Oracle has no `TIME` type.
 - After a deadlock (`ORA-00060`) Oracle rolls back only the statement that
   waited; the transaction and its locks stay until the program rolls back.
 - A killed session gives `ORA-03113` or `ORA-00028` at the next call, then
@@ -591,6 +592,11 @@ common to all drivers, among them the handling of errors, are in the
   of failing.
 - **The number of rows a statement has changed is an integer** (`1`); LuaSQL
   returns a float (`1.0`).
+- **`DATE` and `TIMESTAMP` values come in a fixed form**
+  (`"YYYY-MM-DD HH24:MI:SS"`, `TIMESTAMP` with six digits of a second);
+  LuaSQL writes them without a format of its own, in the default form of OCI
+  or of the session (e.g. `DD-MON-YY` for a `DATE` by the OCI
+  documentation), which depends on the client.
 
 ### Other changes
 
@@ -604,6 +610,13 @@ common to all drivers, among them the handling of errors, are in the
 - **The messages of logon errors come in the language of the client**
   (`OCISessionBegin`), e.g. German on a German Windows; LuaSQL gives them in
   English (`OCILogon`). The `ORA-` code is the same.
+- **`conn:commit()` and `conn:rollback()` return `true`**; LuaSQL returns no
+  value on success.
+- **There is no `cur:numrows()`**; LuaSQL has it (the number of rows fetched
+  so far).
+- **A column of a type the driver does not support** (`LONG`, `BFILE` ...)
+  gives `nil` and a message; LuaSQL raises an error, also for `RAW`, `BLOB`,
+  `BINARY_DOUBLE` and the other types the driver now reads.
 
 ### Additions
 
@@ -623,11 +636,8 @@ Beyond what the fork adds to all drivers (see the
 Among others, these faults of LuaSQL are fixed:
 
 - a temporary LOB leaked per row;
-- a prepared statement executed again read bind memory that was freed;
-- `stmt:reset()` left a cursor on the server;
 - a failed connect kept its environment alive and did not free all it had
   allocated;
 - two threads could crash the process;
-- a NaN bound as a number stored an invalid `NUMBER`;
 - years before Christ lost their sign;
 - `conn:execute` turned prefetching off.

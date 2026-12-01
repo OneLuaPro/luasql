@@ -21,7 +21,8 @@ behavior of Oracle that is worth knowing.
 All objects follow the same rules:
 
 - A call that fails in the database returns `nil` (or `false`) and an error
-  message. The message starts with `LuaSQL:`; errors of the server contain
+  message. The message starts with `LuaSQL:`, except most messages of
+  `close` (e.g. `There are open cursors`); errors of the server contain
   their `ORA-` code. A wrong use of the API raises an error instead: a closed
   object, an argument of the wrong type, an invalid parameter.
 - An object is closed by its `close` method, by a to-be-closed variable
@@ -1259,6 +1260,7 @@ At the end of the rows, `nil` is returned and the cursor is closed.
 @treturn[2] nil after the last row
 @treturn[3] nil
 @treturn[3] string error message
+@raise if the cursor is closed
 @usage
 local cur = assert(conn:execute("SELECT id, name FROM emp"))
 local row = cur:fetch({}, "a")
@@ -1411,6 +1413,7 @@ static int cur_gc (lua_State *L) {
 Returns the names of the columns, in lower case.
 @function getcolnames
 @treturn table list of the names, in the order of the columns
+@raise if the cursor is closed
 */
 /*
 ** Return the list of field names as a table on top of the stack.
@@ -1505,10 +1508,11 @@ static char *getcolumntype (column_data *col) {
 Returns the types of the columns.
 
 The names are `"string"`, `"number"`, `"binary"`, `"boolean"`, `"date"`,
-`"timestamp"`, `"interval"` and `"json"`; the
+`"timestamp"`, `"interval"`, `"json"` and `"vector"`; the
 @{03-oracle.md|Oracle topic} shows which Oracle types they stand for.
 @function getcoltypes
 @treturn table list of the type names, in the order of the columns
+@raise if the cursor is closed
 */
 /*
 ** Return the list of field types as a table on top of the stack.
@@ -1744,7 +1748,8 @@ bound.
 @treturn[2] integer the number of rows affected, for any other statement
 @treturn[3] nil
 @treturn[3] string error message
-@raise if a parameter is not valid, as in @{statement:execute}
+@raise if the connection is closed or a parameter is not valid, as in
+@{statement:execute}
 @usage
 local n = assert(conn:execute("UPDATE emp SET sal = sal * 1.1 WHERE deptno = :1", 10))
 print(n .. " rows updated")
@@ -1998,6 +2003,7 @@ parameters given as placeholders `:1`, `:2`, ... or `:name`.
 @treturn[1] statement the prepared statement
 @treturn[2] nil
 @treturn[2] string error message
+@raise if the connection is closed
 @usage
 local stmt = assert(conn:prepare("INSERT INTO emp (id, name) VALUES (:1, :2)"))
 assert(stmt:execute(1, "Smith"))
@@ -2342,7 +2348,7 @@ Afterwards, an execute without a value for a placeholder fails with
 @treturn[1] boolean `true`
 @treturn[2] nil
 @treturn[2] string error message
-@raise if a cursor of the statement is open
+@raise if the statement is closed or a cursor of the statement is open
 */
 /*
 ** Drop all bindings of a statement, like stmt:reset() of the ODBC
@@ -2424,10 +2430,10 @@ its last row, before the next execute.
 @treturn[3] string error message, e.g. with `ORA-01008` if a placeholder has
 no value, `ORA-01036` for an unknown name, or a wrong number of variable
 arguments
-@raise if a cursor of the statement is open, or if a parameter is not
-valid: mixed keys, a Lua type that cannot be bound (e.g. a function), a
-table that is not a pair, an unknown type constant, or a value that does not
-match its type
+@raise if the statement is closed, if a cursor of the statement is open,
+or if a parameter is not valid: mixed keys, a Lua type that cannot be bound
+(e.g. a function), a table that is not a pair, an unknown type constant, or
+a value that does not match its type
 @usage
 local stmt = assert(conn:prepare("SELECT name FROM emp WHERE id = :id"))
 local cur = assert(stmt:execute(7))
@@ -2564,6 +2570,7 @@ Commits the current transaction.
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`
 @treturn[2] string error message
+@raise if the connection is closed
 */
 /*
 ** Commit the current transaction.
@@ -2589,6 +2596,7 @@ Rolls back the current transaction.
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`
 @treturn[2] string error message
+@raise if the connection is closed
 */
 /*
 ** Rollback the current transaction.
@@ -2623,6 +2631,7 @@ every DDL statement (e.g. `CREATE TABLE`), also with autocommit off.
 @treturn[2] boolean `false`
 @treturn[2] string error message, if the rollback fails; autocommit then
 stays as it was
+@raise if the connection is closed
 */
 /*
 ** Set "auto commit" property of the connection.
@@ -2700,7 +2709,8 @@ the open transaction back. Close such a connection and open a new one.
 @param value new value: a string for `numbers`, an integer for `prefetch`,
 `lobprefetch` and `calltimeout`
 @treturn boolean `true`
-@raise for an unknown option or an invalid value
+@raise if the connection is closed, or for an unknown option or an
+invalid value
 @usage
 assert(conn:setoption("numbers", "exact"))
 local cur = conn:execute("SELECT COUNT(*) FROM emp")
@@ -2781,7 +2791,7 @@ Reads a driver option of the connection.
 @function getoption
 @tparam string name name of the option, see @{connection:setoption}
 @treturn string|integer current value
-@raise for an unknown option
+@raise if the connection is closed, or for an unknown option
 */
 /*
 ** Return the current value of a driver option of the connection;
@@ -2844,6 +2854,7 @@ credentials
 @treturn[2] string error message, e.g. with `ORA-01017` (invalid user name or
 password) or `ORA-12541` (no listener); the text of logon errors is in the
 language of the client
+@raise if the environment is closed
 @usage
 local conn, err = env:connect("dbhost:1521/FREEPDB1", "scott",
                               os.getenv("ORACLE_PASSWORD"))
