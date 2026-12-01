@@ -700,7 +700,6 @@ Tested with SQLite 3.53.4 and the `luasql.sqlite3` of OneLuaPro, on Linux and Wi
 | `concurrency`  | `readConsistency`                            | in the rollback journal a commit waits until the readers of other connections are done: an open cursor makes a writer fail with `database is locked`; WAL mode does not |
 | `concurrency`  | `lockNowait`                                 | SQLite locks the whole database for a write transaction, not single rows                                                               |
 | `transactions` | `enableAutocommit`                           | `setautocommit(true)` rolls back an open transaction                                                                                   |
-| `transactions` | `rowCountType`                               | row counts are floats in `luasql.sqlite3`, as in LuaSQL, e.g. `1.0`                                                                     |
 | `dataTypes`    | `date`, `leapDay`, `dateMin`, `dateOld`, `timestamp`, `timeInDate`, `rowsTimestamp`, `rowsColumnsNa` | SQLite has no date type: `luasql.sqlite3` binds dates and times as text, which comes back as bound, e.g. `2026-10-19` instead of `2026-10-19 00:00:00` |
 | `dataTypes`    | `dateBc`, `tsBc`                             | `luasql.sqlite3` takes years 0000 to 9999, the range of the date functions of SQLite                                                   |
 | `dataTypes`    | `booleanColumn`, `booleanFalse`, `plainTrue`, `plainFalse`, `booleanFetchNa` | SQLite has no boolean type: `true` and `false` are bound as 1 and 0                                    |
@@ -713,7 +712,7 @@ Tested with SQLite 3.53.4 and the `luasql.sqlite3` of OneLuaPro, on Linux and Wi
 **Behavior worth knowing**, checked but not reported as limit:
 
 - A failing insert of a single row into a full database (`database or disk is full`) makes SQLite roll back the whole transaction; a failing statement over several rows rolls back only itself. `luasql.sqlite3` then adds `(LuaSQL: SQLite rolled back the transaction)` to the message. With autocommit off it begins a new transaction before the next execute, also without `conn:commit()` in between (case `fullKeepsTx` of scenario `volume`). A `conn:commit()` directly after the error gives `false` and `no transaction is active`, and the driver begins a new transaction all the same (case `fullCommit`).
-- `conn:commit()` and `conn:rollback()` in autocommit mode give `false` and `no transaction is active`.
+- `conn:commit()` and `conn:rollback()` in autocommit mode give `true` when no transaction is open.
 - DDL is part of the transaction: `ddlCommits` passes.
 - A text without a statement (`""`) is a statement without effect with the row count 0, through `conn:execute` and through a prepared statement.
 - The longest string or blob is 1 000 000 000 bytes (`SQLITE_MAX_LENGTH` of the build); one byte more gives `string or blob too big`. Case `maxLength` of scenario `volume` needs about 2 GB of memory for it.
@@ -721,7 +720,7 @@ Tested with SQLite 3.53.4 and the `luasql.sqlite3` of OneLuaPro, on Linux and Wi
 - In WAL mode a reader does not block a commit and keeps reading the data as of its start; still only one connection at a time can write (cases `walReader` and `walOneWriter` of scenario `concurrency`, on a database file of their own: in WAL mode the probe of the counters would see no readers).
 - Scenario `soak` runs without lanes (`backend.soakLanes = 0`): lanes writing to the same file would wait for each other or fail at once (see above), and the probe would see the locks of every connection, not only those of the test connection. Several writers at once are case `parallelWriters` of scenario `threads`.
 
-**Not covered with SQLite yet:** lanes in scenario `soak` (see above), the cases of `dataTypes` for types SQLite does not have and for hex text in binary columns (see [`doc/dataTypes-sqlite3.md`](doc/dataTypes-sqlite3.md)), `prefetch` (`luasql.sqlite3` has no options), `warnings` (SQLite has no warnings of this kind) and `connectionLoss` and case `killDuringCall` (there is no session to kill).
+**Not covered with SQLite yet:** lanes in scenario `soak` (see above), the cases of `dataTypes` for types SQLite does not have and for hex text in binary columns (see [`doc/dataTypes-sqlite3.md`](doc/dataTypes-sqlite3.md)), `prefetch` (`luasql.sqlite3` has no option `prefetch`), `warnings` (SQLite has no warnings of this kind) and `connectionLoss` and case `killDuringCall` (there is no session to kill).
 
 ### PostgreSQL
 

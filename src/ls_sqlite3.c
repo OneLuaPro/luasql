@@ -134,6 +134,8 @@ detail.
 @type statement
 */
 
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -171,6 +173,8 @@ typedef struct
   short        closed;
   int          env;                /* reference to environment */
   short        auto_commit;        /* 0 for manual commit */
+  short        rolled_back;        /* SQLite rolled back a transaction at
+                                      the last step (see step_error) */
   unsigned int cur_counter;
   unsigned int stmt_counter;
   sqlite3      *sql_conn;
@@ -297,7 +301,8 @@ static void cur_nullify(lua_State *L, cur_data *cur)
 ** whether a transaction was open before the step. If none is open now,
 ** SQLite has rolled the whole transaction back (e.g. after SQLITE_FULL,
 ** SQLITE_IOERR, ON CONFLICT ROLLBACK or RAISE(ROLLBACK)), which its
-** message does not say; the driver adds it.
+** message does not say; the driver adds it, and it sets rolled_back,
+** so that a commit in autocommit mode reports it as in manual mode.
 ** Returns 2.
 */
 static int step_error(lua_State *L, conn_data *conn, int was_open)
@@ -306,8 +311,11 @@ static int step_error(lua_State *L, conn_data *conn, int was_open)
 
   lua_pushnil(L);
   if (was_open && !tx_open(conn))
-    lua_pushfstring(L, LUASQL_PREFIX"%s (" LUASQL_PREFIX
-		    "SQLite rolled back the transaction)", errmsg);
+    {
+      lua_pushfstring(L, LUASQL_PREFIX"%s (" LUASQL_PREFIX
+		      "SQLite rolled back the transaction)", errmsg);
+      conn->rolled_back = 1;
+    }
   else
     lua_pushfstring(L, LUASQL_PREFIX"%s", errmsg);
   return 2;
@@ -983,6 +991,9 @@ static int step_vm(lua_State *L, int o, conn_data *conn, sqlite3_stmt *vm,
   int total, res, numcols, was_open;
   int ret = 1;
 
+  /* the next execute ends what a commit right after the error reports
+     (in manual mode it begins a new transaction here) */
+  conn->rolled_back = 0;
   if (conn->auto_commit == 0 && !tx_open(conn))
     {
       char *errmsg = NULL;
@@ -1012,8 +1023,8 @@ static int step_vm(lua_State *L, int o, conn_data *conn, sqlite3_stmt *vm,
 
   if (res == SQLITE_DONE) /* and numcols==0, INSERT,UPDATE,DELETE statement */
     /* return number of rows changed */
-    lua_pushnumber(L, (sqlite3_total_changes(conn->sql_conn) == total)
-		   ? 0 : sqlite3_changes(conn->sql_conn));
+    lua_pushinteger(L, (sqlite3_total_changes(conn->sql_conn) == total)
+		    ? 0 : sqlite3_changes(conn->sql_conn));
   else
     /* error: push the message before the vm is reset or finalized */
     ret = step_error(L, conn, was_open);
@@ -1118,7 +1129,7 @@ parameters nothing is bound, and every placeholder is NULL.
 @tparam string sql the SQL statement
 @param[opt] ... a table of parameters, or the parameters themselves
 @treturn[1] cursor a cursor for a query
-@treturn[2] number the number of rows changed, for any other statement
+@treturn[2] integer the number of rows changed, for any other statement
 @treturn[3] nil
 @treturn[3] string error message
 @raise if a parameter is not valid, as in @{statement:execute}
@@ -1166,7 +1177,7 @@ static int conn_execute(lua_State *L)
   /* an empty statement ("", ";", a comment) has no vm: nothing to do */
   if (vm == NULL)
     {
-      lua_pushnumber(L, 0);
+      lua_pushinteger(L, 0);
       return 1;
     }
 
@@ -1261,7 +1272,7 @@ its last row, before the next execute.
 @function execute
 @param[opt] ... a table of parameters, or the parameters themselves
 @treturn[1] cursor a cursor for a query
-@treturn[2] number the number of rows changed, for any other statement
+@treturn[2] integer the number of rows changed, for any other statement
 @treturn[3] nil
 @treturn[3] string error message, e.g. for an unknown name, a wrong number
 of variable arguments, a date or time not in the form of @{type}, or an
@@ -1311,7 +1322,7 @@ static int stmt_execute(lua_State *L)
   /* an empty statement has no vm: nothing to do */
   if (stmt->sql_vm == NULL)
     {
-      lua_pushnumber(L, 0);
+      lua_pushinteger(L, 0);
       return 1;
     }
 
@@ -1456,8 +1467,14 @@ the whole transaction after some errors, see the
 transaction is still open (e.g. the database is busy), it stays open and
 the commit can be tried again. If the driver cannot begin the new
 transaction after a successful commit, the result is still `true`: the
-data is committed, and the next execute begins the transaction. With
-autocommit on there is no transaction, and SQLite reports an error.
+data is committed, and the next execute begins the transaction.
+
+With autocommit on, the result is `true` if no transaction is open. A
+transaction begun by SQL (`BEGIN`) is committed as with autocommit off.
+If SQLite has rolled back such a transaction after an error, a commit
+right after the error returns `false` and
+`LuaSQL: cannot commit - no transaction is active`, as with autocommit off;
+after a further execute the result is `true` again.
 @function commit
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`
@@ -1469,7 +1486,17 @@ autocommit on there is no transaction, and SQLite reports an error.
 static int conn_commit(lua_State *L)
 {
   conn_data *conn = getconnection(L);
+  int rolled_back = conn->rolled_back;
 
+  conn->rolled_back = 0;
+  /* autocommit mode without a transaction: nothing to commit, unless
+     SQLite has just rolled back one begun by SQL; then COMMIT reports
+     it as in manual mode */
+  if (conn->auto_commit && !tx_open(conn) && !rolled_back)
+    {
+      lua_pushboolean(L, 1);
+      return 1;
+    }
   if (!tx_exec(L, conn, "COMMIT"))
     {
       /* in manual mode a transaction is always open after a call */
@@ -1495,8 +1522,10 @@ With autocommit off, a new transaction begins after the rollback. If no
 transaction is open (SQLite has already rolled it back, e.g. after an
 error), only the new one begins, and the result is `true`. If the driver
 cannot begin the new transaction, the result is still `true`; the next
-execute begins it. With autocommit on there is no transaction, and SQLite
-reports an error.
+execute begins it.
+
+With autocommit on, a transaction begun by SQL (`BEGIN`) is rolled back;
+if none is open, the result is `true`.
 @function rollback
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`
@@ -1509,9 +1538,11 @@ static int conn_rollback(lua_State *L)
 {
   conn_data *conn = getconnection(L);
 
+  conn->rolled_back = 0;
   if (conn->auto_commit)
     {
-      if (!tx_exec(L, conn, "ROLLBACK"))
+      /* only a transaction begun by SQL is open in autocommit mode */
+      if (tx_open(conn) && !tx_exec(L, conn, "ROLLBACK"))
 	return 2;
     }
   else
@@ -1588,6 +1619,114 @@ static int conn_setautocommit(lua_State *L)
 }
 
 
+/*** @type connection */
+/***
+Sets an option of the connection.
+
+The only option is `locktimeout`: how long SQLite waits for a lock held by
+another connection before it reports `database is locked`, in milliseconds.
+It is the busy timeout of SQLite, the same value that
+@{environment:connect} sets with its `timeout` argument; it applies to the
+calls after `setoption`.
+
+- `0` does not wait (the default of a new connection without `timeout`).
+- `-1` waits without a limit (SQLite: up to about 24.8 days, the largest
+  value it takes, 2147483647 ms).
+- Any other value from 1 to 2147483647 waits that long.
+
+A float with an integral value counts as that integer (`5000.0` is 5000).
+
+A transaction that reads first and then writes gets `database is locked` at
+once, whatever the value; see the @{04-sqlite3.md|SQLite topic}.
+
+@function setoption
+@tparam string name the name of the option, `"locktimeout"`
+@tparam integer value the value
+@treturn boolean `true`
+@raise for an unknown option, or a value that is not a number with an
+integral value from -1 to 2147483647 (e.g. `1.5`, `-2`, `"100"`)
+@usage
+conn:setoption("locktimeout", 5000)   -- wait up to 5 seconds
+conn:setoption("locktimeout", 0)      -- report a lock at once
+*/
+/*
+** Sets an option of the connection. Returns true; raises an error for an
+** unknown option or value.
+*/
+static int conn_setoption(lua_State *L)
+{
+  conn_data *conn = getconnection(L);
+  const char *name = luaL_checkstring(L, 2);
+  lua_Number n;
+  int ms;
+
+  if (strcmp(name, "locktimeout") != 0)
+    return luaL_error(L, LUASQL_PREFIX"unknown option '%s'", name);
+  /* an integer, or a float with an integral value (5000.0), as the
+     options of oci8; no numeric strings */
+  n = lua_tonumber(L, 3);
+  if (lua_type(L, 3) != LUA_TNUMBER || n != floor(n)
+      || n < -1 || n > (lua_Number)INT_MAX)
+    return luaL_error(L, LUASQL_PREFIX"invalid value for option "
+		      "'locktimeout', expected an integer from -1 to %d",
+		      INT_MAX);
+  ms = (int)n;
+  /* -1: the largest timeout of SQLite; 0 removes the busy handler */
+  sqlite3_busy_timeout(conn->sql_conn, ms == -1 ? INT_MAX : ms);
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+
+/*** @type connection */
+/***
+Returns the value of an option of the connection.
+
+For `locktimeout` this is the busy timeout in force, as SQLite reports it
+(`PRAGMA busy_timeout`): the value set by @{connection:setoption}, by the
+`timeout` argument of @{environment:connect} (0 for a value of 0 or less,
+the integer part of a float) or by `PRAGMA busy_timeout` through
+@{connection:execute}; 0 without any of them; -1 for the largest value of
+SQLite (2147483647).
+
+@function getoption
+@tparam string name the name of the option, `"locktimeout"`
+@treturn[1] integer the value
+@treturn[2] nil
+@treturn[2] string error message, if SQLite cannot read the value
+@raise for an unknown option
+*/
+/*
+** Returns the value of an option; raises an error for an unknown option.
+*/
+static int conn_getoption(lua_State *L)
+{
+  conn_data *conn = getconnection(L);
+  const char *name = luaL_checkstring(L, 2);
+  sqlite3_stmt *vm;
+  int res, ms;
+
+  if (strcmp(name, "locktimeout") != 0)
+    return luaL_error(L, LUASQL_PREFIX"unknown option '%s'", name);
+  /* SQLite has no C function that reads the busy timeout */
+  res = sqlite3_prepare_v2(conn->sql_conn, "PRAGMA busy_timeout", -1, &vm,
+			   NULL);
+  if (res != SQLITE_OK)
+    return luasql_faildirect(L, sqlite3_errmsg(conn->sql_conn));
+  res = sqlite3_step(vm);
+  if (res != SQLITE_ROW)
+    {
+      luasql_faildirect(L, sqlite3_errmsg(conn->sql_conn));
+      sqlite3_finalize(vm);
+      return 2;
+    }
+  ms = sqlite3_column_int(vm, 0);
+  sqlite3_finalize(vm);
+  lua_pushinteger(L, ms == INT_MAX ? -1 : ms);
+  return 1;
+}
+
+
 /*
 ** Create a new Connection object and push it on top of the stack.
 */
@@ -1600,6 +1739,7 @@ static int create_connection(lua_State *L, int env, sqlite3 *sql_conn)
   conn->closed = 0;
   conn->env = LUA_NOREF;
   conn->auto_commit = 1;
+  conn->rolled_back = 0;
   conn->sql_conn = sql_conn;
   conn->cur_counter = 0;
   conn->stmt_counter = 0;
@@ -1626,11 +1766,16 @@ the @{04-sqlite3.md|SQLite topic}. A new connection is in autocommit mode.
 @tparam string source file name of the database, or `":memory:"`
 @tparam[opt] number timeout busy timeout in milliseconds: how long SQLite
 waits for a lock held by another connection before it reports
-`database is locked`; without it, SQLite reports it at once
+`database is locked`; without it, or with a value of 0 or less, SQLite
+reports it at once (unlike the option `locktimeout`, where -1 waits
+without a limit, see @{connection:setoption}). A float is cut to an
+integer, a numeric string is taken as its number.
 @tparam[opt] boolean readonly `true` to open the database read-only
 @treturn[1] connection the new connection
 @treturn[2] nil
 @treturn[2] string error message, e.g. `unable to open database file`
+@raise if the timeout is outside the range of a C `int`
+(-2147483648 to 2147483647)
 @usage
 local conn = assert(env:connect("data.db"))
 local mem  = assert(env:connect(":memory:"))
@@ -1657,6 +1802,15 @@ static int env_connect(lua_State *L)
   }
 
   sourcename = luaL_checkstring(L, 2);
+  /* the busy timeout goes to an int: check its range before anything is
+     opened (a float is cut, as before) */
+  if (lua_isnumber(L, 3))
+    {
+      lua_Number timeout = lua_tonumber(L, 3);
+      if (!(timeout > (lua_Number)INT_MIN - 1 &&
+	    timeout < (lua_Number)INT_MAX + 1))
+	return luaL_error(L, LUASQL_PREFIX"busy timeout out of range");
+    }
 #if SQLITE_VERSION_NUMBER > 3006013
   if (strstr(sourcename, ":memory:")) /* TODO: rework this and get/add param 'flag' for sqlite3_open_v2 - see TODO below */
   {
@@ -1687,7 +1841,7 @@ static int env_connect(lua_State *L)
     }
 
   if (lua_isnumber(L, 3)) {
-  	sqlite3_busy_timeout(conn, lua_tonumber(L,3)); /* TODO: remove this */
+    sqlite3_busy_timeout(conn, (int)lua_tonumber(L,3));
   }
 
 #ifdef LUASQL_SQLITE3_SQLEAN
@@ -1763,17 +1917,6 @@ static int env_close (lua_State *L)
 
 
 /*
-** Sets the timeout for a lock in the connection.
-static int opts_settimeout  (lua_State *L)
-{
-	conn_data *conn = getconnection(L);
-	int milisseconds = luaL_checknumber(L, 2);
-	lua_pushnumber(L, sqlite3_busy_timeout(conn->sql_conn, milisseconds));
-	return 1;
-}
-*/
-
-/*
 ** Create metatables for each class of object.
 */
 static void create_metatables (lua_State *L)
@@ -1795,6 +1938,8 @@ static void create_metatables (lua_State *L)
     {"commit", conn_commit},
     {"rollback", conn_rollback},
     {"setautocommit", conn_setautocommit},
+    {"setoption", conn_setoption},
+    {"getoption", conn_getoption},
     {"getlastautoid", conn_getlastautoid},
     {"getfd",         conn_getfd},
     {"send_query",    conn_send_query},

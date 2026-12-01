@@ -373,9 +373,6 @@ return {
       unboundIsNull = "a placeholder that never got a value is NULL in"
          .. " SQLite, also after stmt:reset(); other DBMS report an error",
    },
-   -- Row counts of luasql.sqlite3 are floats, as in upstream LuaSQL.
-   rowCountFloat = "row counts are floats in luasql.sqlite3 (as in"
-      .. " LuaSQL), e.g. 1.0",
    -- Used by the volume scenario. The binary table keeps at most 16 rows
    -- (slot ?1 % 16 is replaced), so the file does not grow.
    volTableCreate = "CREATE TABLE luastress_vol (id INTEGER PRIMARY KEY,"
@@ -445,8 +442,6 @@ return {
    -- DDL is part of the transaction in SQLite.
    txDdl = "CREATE TABLE luastress_txddl (x INTEGER)",
    txDdlUndo = "DROP TABLE IF EXISTS luastress_txddl",
-   -- commit() and rollback() in autocommit mode (luasql.sqlite3).
-   noTransactionError = "no transaction is active",
    transactionLimits = {
       enableAutocommit = "setautocommit(true) rolls back an open"
          .. " transaction (luasql.sqlite3)",

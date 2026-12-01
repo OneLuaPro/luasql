@@ -21,7 +21,7 @@ arguments:
 <table>
 <tr><th>Argument</th><th>Meaning</th></tr>
 <tr><td><code>source</code></td><td>the file name, absolute or relative to the current folder; the file is created if it does not exist. <code>":memory:"</code> opens a new, empty database in memory, which is gone when the connection is closed.</td></tr>
-<tr><td><code>timeout</code> (number)</td><td>busy timeout in milliseconds: how long SQLite waits for a lock of another connection before it reports <code>database is locked</code>. Without it SQLite reports it at once.</td></tr>
+<tr><td><code>timeout</code> (number)</td><td>busy timeout in milliseconds: how long SQLite waits for a lock of another connection before it reports <code>database is locked</code>. Without it, or with a value of 0 or less, SQLite reports it at once. A float is cut to an integer; a value outside the range of a C <code>int</code> raises an error.</td></tr>
 <tr><td><code>readonly</code> (boolean)</td><td><code>true</code> opens the database read-only; the file must exist.</td></tr>
 </table>
 
@@ -33,6 +33,30 @@ local ro   = assert(env:connect("data.db", nil, true))    -- read-only
 A file that cannot be opened, e.g. in a folder that does not exist, gives
 `nil` and `LuaSQL: unable to open database file`. A new connection is in
 autocommit mode.
+
+### Lock Timeout
+
+The option `locktimeout` sets the same busy timeout on an open connection,
+in milliseconds; it applies to the calls after `conn:setoption`. `0` does
+not wait, `-1` waits without a limit (SQLite: up to about 24.8 days, its
+largest value of 2147483647 ms), any other value up to 2147483647 waits
+that long. A float with an integral value counts as that integer
+(`5000.0` is 5000); other values, e.g. `1.5`, `-2` or the string `"100"`,
+raise an error.
+
+```lua
+conn:setoption("locktimeout", 5000)          -- wait up to 5 s
+print(conn:getoption("locktimeout"))         --> 5000
+```
+
+`conn:getoption("locktimeout")` returns the busy timeout in force, as
+SQLite reports it (`PRAGMA busy_timeout`): also a value set by
+`PRAGMA busy_timeout` through `conn:execute`, 0 for a connection without a
+`timeout` or with one of 0 or less, and -1 for 2147483647.
+
+`-1` means different things in the two places: `env:connect(file, -1)`
+does not wait, as in LuaSQL, while `conn:setoption("locktimeout", -1)`
+waits without a limit.
 
 ## Text
 
@@ -164,12 +188,14 @@ Two consequences are worth knowing:
 - `conn:setautocommit(true)` rolls back an open transaction.
 - `conn:close()`, the garbage collector and a to-be-closed variable roll
   back an open transaction (SQLite does it when the database is closed).
-- In autocommit mode there is no transaction: `conn:commit()` and
-  `conn:rollback()` return `false` and
-  `LuaSQL: cannot commit - no transaction is active`.
+- In autocommit mode `conn:commit()` and `conn:rollback()` return `true`
+  when no transaction is open. A transaction begun by SQL (`BEGIN` through
+  `conn:execute`) is open until it ends; `conn:commit()` and
+  `conn:rollback()` then commit or roll it back, as with autocommit off,
+  and return `false` and a message if that fails.
 - A transaction of SQLite takes its write lock at the first change. Another
   connection that wants to write then gets `database is locked`, at once or
-  after its busy timeout. A commit also needs all readers of other
+  after its busy timeout (see Lock Timeout). A commit also needs all readers of other
   connections to have finished their queries, else it fails with
   `database is locked`; the transaction then stays open, and the commit can
   be tried again. In WAL mode (`PRAGMA journal_mode = WAL`) readers do not
@@ -188,8 +214,12 @@ Two consequences are worth knowing:
   execute, so the statements after the error still need `conn:commit()`. A
   `conn:commit()` directly after the error returns `false` and
   `no transaction is active` (and begins a new transaction); after further
-  statements it commits only those. Check the result of each statement, and
-  call `conn:rollback()` after such an error if the work must be done as a
+  statements it commits only those. With autocommit on and a transaction
+  begun by SQL, a `conn:commit()` directly after the error returns the same
+  `false` and message, although no transaction is open any more; after a
+  further execute it returns `true`. `conn:rollback()` returns `true` in
+  both modes. Check the result of each statement, and call
+  `conn:rollback()` after such an error if the work must be done as a
   whole.
 
 ## Threads
@@ -218,10 +248,9 @@ These come from SQLite, not from the driver, and are kept as they are:
 - **Only the first statement of a text is run** by `conn:execute` and
   prepared by `conn:prepare`; the rest is ignored without an error. A text
   without a statement (`""`, `";"`, only a comment) returns 0.
-- **The number of rows changed** is a float, e.g. `1.0`, as in LuaSQL.
-  Statements other than `INSERT`, `UPDATE` and `DELETE` return 0.
-  `conn:getlastautoid()` returns the rowid of the last inserted row, also
-  as a float.
+- **The number of rows changed** is an integer. Statements other than
+  `INSERT`, `UPDATE` and `DELETE` return 0. `conn:getlastautoid()` returns
+  the rowid of the last inserted row as a float, as in LuaSQL.
 - **`BEGIN`, `COMMIT` and `ROLLBACK` through `conn:execute` go past the
   driver.** With autocommit off a transaction of the driver is always open,
   so `BEGIN` by SQL fails (`cannot start a transaction within a
@@ -290,17 +319,12 @@ common to all drivers, among them the handling of errors, are in the
   longer matches (see sqlean above).
 - **Statements other than `INSERT`, `UPDATE` and `DELETE` return 0**; LuaSQL
   returns the count of the last `INSERT`, `UPDATE` or `DELETE`.
+- **The number of rows changed is an integer** (`1`); LuaSQL returns a float
+  (`1.0`). Mostly without effect, since `1 == 1.0` and both are the same
+  table key; it shows in output and with `math.type`.
 
 ### Other changes
 
-- **Transactions:** the message of an error with which SQLite rolls back the
-  whole transaction ends with `(LuaSQL: SQLite rolled back the transaction)`.
-- **Transactions:** `conn:rollback()` with autocommit off returns `true` if
-  SQLite has already rolled back; LuaSQL returns `nil` and a message.
-- **Transactions:** `conn:setautocommit(false)` while autocommit is off does
-  nothing and returns `true`; LuaSQL raises an error.
-- **Transactions:** `conn:setautocommit(true)` returns `false` and a message
-  if the rollback fails, and autocommit stays off; LuaSQL ignores the failure.
 - **Positional and named keys in one table of parameters** raise an error;
   LuaSQL accepts them.
 - **An SQL text without a statement** (`""`, `";"`, a comment) returns 0;
@@ -314,6 +338,22 @@ common to all drivers, among them the handling of errors, are in the
 - **`cur:getcoltypes()`** gives `""` for a column without a declared type;
   LuaSQL leaves a gap in the list.
 
+#### Transactions
+
+- **`conn:commit()` and `conn:rollback()` with autocommit on return `true`
+  when no transaction is open**; LuaSQL returns `nil` and the message of
+  SQLite (`cannot commit - no transaction is active`, `cannot rollback - no
+  transaction is active`). A transaction begun by SQL is committed or
+  rolled back as before.
+- **The message of an error with which SQLite rolls back the whole
+  transaction** ends with `(LuaSQL: SQLite rolled back the transaction)`.
+- **`conn:rollback()` with autocommit off returns `true` if SQLite has
+  already rolled back**; LuaSQL returns `nil` and a message.
+- **`conn:setautocommit(false)` while autocommit is off** does nothing and
+  returns `true`; LuaSQL raises an error.
+- **`conn:setautocommit(true)` returns `false` and a message if the rollback
+  fails**, and autocommit stays off; LuaSQL ignores the failure.
+
 ### Additions
 
 Beyond what the fork adds to all drivers (see the
@@ -321,7 +361,10 @@ Beyond what the fork adds to all drivers (see the
 
 - the functions of sqlean on every connection (see sqlean above);
 - names of parameters without a prefix (`id` for `:id`) and `?NNN` as a name;
-- dates and times checked against the calendar.
+- dates and times checked against the calendar;
+- `conn:setoption` and `conn:getoption` with the option `locktimeout` (see
+  Lock Timeout); `-1` waits without a limit there, while the `timeout` of
+  `env:connect` keeps the meaning of LuaSQL, where `-1` does not wait.
 
 ### Fixes
 
@@ -329,4 +372,6 @@ Among others, these faults of LuaSQL are fixed:
 
 - after a failed bind, the error code of SQLite was returned as the number of
   results;
-- a statement leaked per invalid parameter.
+- a statement leaked per invalid parameter;
+- a `timeout` of `env:connect` outside the range of a C `int` was converted
+  with undefined behavior; it raises an error now.

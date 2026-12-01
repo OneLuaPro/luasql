@@ -38,6 +38,10 @@ end
 local function has(s, pattern)
    return tostring(s):find(pattern, 1, true) ~= nil
 end
+-- a row count: the integer n (B7), not a float
+local function is_count(v, n)
+   return math.type(v) == "integer" and v == n
+end
 
 local function remove_db()
    for _, suffix in ipairs{ "", "-journal", "-wal", "-shm" } do
@@ -118,14 +122,16 @@ local r, e = exec("CREATE TABLE lt (id INTEGER PRIMARY KEY, txt TEXT,"
                   .. " num REAL, d DATE)")
 check("create table", r ~= nil, e)
 r, e = exec("INSERT INTO lt VALUES (1, '" .. TXT .. "', 3.5, '2026-11-08')")
-check("insert returns 1", r == 1, e or r)
+check("insert returns the integer 1", is_count(r, 1), e or r)
 r, e = exec("UPDATE lt SET num = num + 1 WHERE id = 1")
-check("update returns 1", r == 1, e or r)
+check("update returns the integer 1", is_count(r, 1), e or r)
+r, e = exec("UPDATE lt SET num = num WHERE id = 99")
+check("update of no row returns the integer 0", is_count(r, 0), e or r)
 r, e = exec("CREATE TABLE lt_x (a)")
 check("CREATE after an UPDATE returns 0, not the count of the UPDATE",
-      r == 0, e or r)
+      is_count(r, 0), e or r)
 r, e = exec("DROP TABLE lt_x")
-check("DROP returns 0", r == 0, e or r)
+check("DROP returns 0", is_count(r, 0), e or r)
 r, e = exec("INSERT INTO lt (id) VALUES (1)")
 check("constraint violation: nil, msg",
       r == nil and has(e, "UNIQUE constraint failed"), e)
@@ -172,8 +178,8 @@ check("cur:close() twice: false, msg", r == false and e ~= nil, e)
 print("-- empty statements")
 for _, sql in ipairs{ "", ";", "  ", "-- only a comment" } do
    r, e = exec(sql)
-   check(string.format("conn:execute(%q) returns 0", sql), r == 0,
-         e or tostring(r))
+   check(string.format("conn:execute(%q) returns the integer 0", sql),
+         is_count(r, 0), e or tostring(r))
 end
 r, e = exec("", 1)
 check("empty statement with a parameter: nil, msg",
@@ -181,7 +187,8 @@ check("empty statement with a parameter: nil, msg",
 do
    local s = assert(conn:prepare(""))
    r, e = s:execute()
-   check("prepare(\"\"): execute returns 0", r == 0, e or tostring(r))
+   check("prepare(\"\"): execute returns the integer 0", is_count(r, 0),
+         e or tostring(r))
    check("prepare(\"\"): reset", s:reset() == true)
    check("prepare(\"\"): close", s:close() == true)
 end
@@ -191,11 +198,9 @@ local function count()
    return scalar("SELECT COUNT(*) FROM lt")
 end
 r, e = conn:commit()
-check("commit with autocommit on: false, msg",
-      r == false and has(e, "no transaction is active"), e)
+check("commit with autocommit on, no transaction: true", r == true, e)
 r, e = conn:rollback()
-check("rollback with autocommit on: false, msg",
-      r == false and has(e, "no transaction is active"), e)
+check("rollback with autocommit on, no transaction: true", r == true, e)
 check("setautocommit(false)", conn:setautocommit(false) == true)
 check("setautocommit(false) twice", conn:setautocommit(false) == true)
 exec("INSERT INTO lt (id, txt) VALUES (2, 'rollback')")
@@ -256,6 +261,138 @@ do
    conn = assert(env:connect(FILE))
    check("close the other connections", c2:close() == true
             and c3:close() == true)
+end
+
+print("-- autocommit on, transaction begun by SQL")
+do
+   local c2 = assert(env:connect(FILE))
+   local function seen(id)
+      local k = assert(c2:execute("SELECT COUNT(*) FROM lt WHERE id = ?",
+                                  id))
+      local v = k:fetch()
+      k:close()
+      return v
+   end
+   exec("BEGIN")
+   exec("INSERT INTO lt (id, txt) VALUES (30, 'begun by SQL')")
+   check("BEGIN by SQL: the row is not seen by another connection",
+         seen(30) == 0)
+   r, e = conn:commit()
+   check("commit with autocommit on ends it: true", r == true, e)
+   check("the row is committed", seen(30) == 1)
+   r, e = conn:commit()
+   check("commit again, no transaction: true", r == true, e)
+   exec("BEGIN")
+   exec("INSERT INTO lt (id, txt) VALUES (31, 'begun by SQL')")
+   r, e = conn:rollback()
+   check("rollback with autocommit on ends it: true", r == true, e)
+   check("the row is rolled back", seen(31) == 0)
+   check("a new statement is committed at once",
+         is_count(exec("INSERT INTO lt (id) VALUES (31)"), 1)
+            and seen(31) == 1)
+   exec("DELETE FROM lt WHERE id IN (30, 31)")
+   check("close the second connection", c2:close() == true)
+end
+
+print("-- option locktimeout")
+do
+   -- wall clock in seconds with fractions, from SQLite (os.clock is the
+   -- CPU time on some systems, os.time counts whole seconds)
+   local clock = assert(env:connect(":memory:"))
+   local function now()
+      local k = assert(clock:execute("SELECT (julianday('now') - 2440587.5)"
+                                     .. " * 86400.0"))
+      local v = k:fetch()
+      k:close()
+      return v
+   end
+   local function opt(c)
+      return c:getoption("locktimeout")
+   end
+   check("connection has setoption and getoption",
+         conn.setoption ~= nil and conn.getoption ~= nil)
+   check("getoption without a timeout at connect: 0", opt(conn) == 0,
+         opt(conn))
+   check("getoption returns an integer", math.type(opt(conn)) == "integer")
+   for _, case in ipairs{ { 300, 300 }, { 0, 0 }, { -5, 0 }, { -1, 0 },
+                          { 2.7, 2 }, { "250", 250 } } do
+      local c = assert(env:connect(FILE, case[1]))
+      check(string.format("connect(file, %s): getoption gives %d",
+                          tostring(case[1]), case[2]),
+            opt(c) == case[2], opt(c))
+      c:close()
+   end
+   for _, v in ipairs{ 2^31, -2^31 - 1, 1e300 } do
+      local ok_, err_ = pcall(env.connect, env, FILE, v)
+      check(string.format("connect(file, %g) raises an error", v),
+            not ok_ and has(err_, "busy timeout out of range"), err_)
+   end
+   local c = assert(env:connect(FILE))
+   check("setoption returns true", c:setoption("locktimeout", 1234) == true)
+   check("getoption gives the value set", opt(c) == 1234, opt(c))
+   check("setoption -1: true", c:setoption("locktimeout", -1) == true)
+   check("getoption after -1 gives -1", opt(c) == -1, opt(c))
+   local k = assert(c:execute("PRAGMA busy_timeout"))
+   local pragma = k:fetch()
+   k:close()
+   check("-1 is the largest timeout of SQLite", pragma == 2147483647,
+         pragma)
+   assert(c:execute("PRAGMA busy_timeout = 4321")):close()
+   check("getoption sees PRAGMA busy_timeout by SQL", opt(c) == 4321,
+         opt(c))
+   check("setoption 2147483647: true",
+         c:setoption("locktimeout", 2147483647) == true)
+   for _, v in ipairs{ 3.0, 5000.0 } do
+      check(string.format("setoption(%s), an integral float: true", v),
+            c:setoption("locktimeout", v) == true)
+      check(string.format("getoption after %s gives the integer", v),
+            math.type(opt(c)) == "integer" and opt(c) == v, opt(c))
+   end
+   assert(c:setoption("locktimeout", -1.0))
+   check("setoption(-1.0) is -1", opt(c) == -1, opt(c))
+   for _, v in ipairs{ 1.5, -2, -2.0, 2147483648, 2147483648.0, 0 / 0,
+                       math.huge, "100", true } do
+      local ok_, err_ = pcall(c.setoption, c, "locktimeout", v)
+      check(string.format("setoption(%q) raises an error", tostring(v)),
+            not ok_ and has(err_, "invalid value for option 'locktimeout'"),
+            err_)
+   end
+   local ok_, err_ = pcall(c.setoption, c, "locktimeout")
+   check("setoption without a value raises an error",
+         not ok_ and has(err_, "invalid value"), err_)
+   check("the value is unchanged after the errors", opt(c) == -1, opt(c))
+   ok_, err_ = pcall(c.setoption, c, "prefetch", 10)
+   check("setoption of an unknown option raises an error",
+         not ok_ and has(err_, "unknown option 'prefetch'"), err_)
+   ok_, err_ = pcall(c.getoption, c, "busytimeout")
+   check("getoption of an unknown option raises an error",
+         not ok_ and has(err_, "unknown option 'busytimeout'"), err_)
+
+   -- another connection holds the write lock
+   local holder = assert(env:connect(FILE))
+   assert(holder:execute("BEGIN IMMEDIATE"))
+   assert(holder:execute("INSERT INTO lt (id) VALUES (40)"))
+   assert(c:setoption("locktimeout", 0))
+   local t0 = now()
+   r, e = c:execute("INSERT INTO lt (id) VALUES (41)")
+   local waited = now() - t0
+   check("locktimeout 0: database is locked at once",
+         r == nil and has(e, "database is locked") and waited < 0.1,
+         string.format("%s after %.3f s", tostring(e), waited))
+   assert(c:setoption("locktimeout", 300))
+   t0 = now()
+   r, e = c:execute("INSERT INTO lt (id) VALUES (41)")
+   waited = now() - t0
+   check("locktimeout 300: database is locked after about 0.3 s",
+         r == nil and has(e, "database is locked") and waited >= 0.25
+            and waited < 2,
+         string.format("%s after %.3f s", tostring(e), waited))
+   assert(holder:execute("ROLLBACK"))
+   r, e = c:execute("INSERT INTO lt (id) VALUES (41)")
+   check("write after the lock is gone", is_count(r, 1), e or r)
+   exec("DELETE FROM lt WHERE id = 41")
+   check("close the connections", holder:close() == true
+            and c:close() == true and clock:close() == true)
 end
 
 print("-- automatic rollback by SQLite")
@@ -338,6 +475,26 @@ do
    r, e = exec("INSERT INTO lt_rb VALUES (5)")
    check("autocommit on, BEGIN by SQL: the hint as well",
          r == nil and has(e, HINT), e)
+   r, e = conn:commit()
+   check("autocommit on: commit right after it: false, msg as with"
+            .. " autocommit off", r == false
+            and has(e, "no transaction is active"), e)
+   check("commit once more: true", conn:commit() == true)
+   exec("BEGIN")
+   exec("INSERT INTO lt_rb VALUES (6)")
+   r, e = exec("INSERT INTO lt_rb VALUES (6)")
+   check("BEGIN by SQL, rolled back again", r == nil and has(e, HINT), e)
+   check("rollback right after it: true", conn:rollback() == true)
+   check("commit after that rollback: true", conn:commit() == true)
+   exec("BEGIN")
+   exec("INSERT INTO lt_rb VALUES (7)")
+   r, e = exec("INSERT INTO lt_rb VALUES (7)")
+   check("BEGIN by SQL, rolled back a third time",
+         r == nil and has(e, HINT), e)
+   check("an execute in between", scalar("SELECT 1") == 1)
+   check("commit after a further execute: true", conn:commit() == true)
+   check("nothing of the rolled back transactions is committed",
+         count_on(c2, "SELECT COUNT(*) FROM lt_rb WHERE id > 2") == 0)
    r, e = exec("INSERT INTO lt_nosuch VALUES (1)")
    check("other errors have no hint", r == nil and not has(e, HINT), e)
    check("close the second connection", c2:close() == true)
@@ -681,7 +838,8 @@ do
    check("statement error: nil, msg",
          r == nil and has(e, "UNIQUE constraint failed"), e)
    r, e = s:execute(11)
-   check("statement usable after an error", r == 1, e)
+   check("statement usable after an error, the integer 1", is_count(r, 1),
+         e)
    s:close()
 end
 
@@ -704,7 +862,7 @@ do
    check("without parameters every placeholder is NULL",
          scalar("SELECT ? IS NULL") == 1)
    r, e = exec("INSERT INTO lt (id, txt) VALUES (?, ?)", 20, "x")
-   check("DML with variable arguments", r == 1, e)
+   check("DML with variable arguments", is_count(r, 1), e)
    r, e = exec("INSERT INTO lt (id, txt) VALUES (:id, :t)",
                { id = 21, t = T.null })
    check("DML with a table", r == 1, e)
@@ -715,6 +873,9 @@ do
    local c = assert(conn:get_result())
    check("send_query with a parameter", c:fetch() == 42)
    c:close()
+   assert(conn:send_query("DELETE FROM lt WHERE id IN (?, ?)", 20, 21))
+   r, e = conn:get_result()
+   check("get_result of a DELETE: the integer 2", is_count(r, 2), e or r)
 end
 
 print("-- closing at the end of the Lua state")
