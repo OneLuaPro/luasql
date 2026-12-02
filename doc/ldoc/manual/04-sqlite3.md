@@ -4,8 +4,9 @@ The driver `luasql.sqlite3` works with SQLite databases. SQLite has no
 server: a database is a single file, opened directly by the driver, or a
 database in memory. OneLuaPro builds the driver against sqlean, SQLite
 with a bundle of extensions, so their functions are available in SQL as
-well (see sqlean below). It has been tested with Lua 5.5 on Windows, built
-against the sqlean of OneLuaPro, and on Linux with SQLite 3.45 and 3.50.
+well (see sqlean below). It has been tested with Lua 5.5 on Windows against
+SQLite 3.53.4 with sqlean 0.28.4-20-g912ae88 (OneLuaPro), and on Linux with
+SQLite 3.45 and 3.50.
 
 ## Connecting
 
@@ -21,7 +22,7 @@ arguments:
 <table>
 <tr><th>Argument</th><th>Meaning</th></tr>
 <tr><td><code>source</code></td><td>the file name, absolute or relative to the current folder; the file is created if it does not exist. <code>":memory:"</code> opens a new, empty database in memory, which is gone when the connection is closed.</td></tr>
-<tr><td><code>timeout</code> (number)</td><td>busy timeout in milliseconds: how long SQLite waits for a lock of another connection before it reports <code>database is locked</code>. Without it, or with a value of 0 or less, SQLite reports it at once. A float is cut to an integer; a value outside the range of a C <code>int</code> raises an error.</td></tr>
+<tr><td><code>timeout</code> (number)</td><td>busy timeout in milliseconds: how long SQLite waits for a lock of another connection before it reports <code>database is locked</code>. Without it, or with a value of 0 or less, SQLite reports it at once. A float is cut to an integer, a numeric string is taken as its number; a value outside the range of a C <code>int</code> raises an error.</td></tr>
 <tr><td><code>readonly</code> (boolean)</td><td><code>true</code> opens the database read-only; the file must exist.</td></tr>
 </table>
 
@@ -90,6 +91,10 @@ SQLite has no date and no boolean type. Dates and times are text, e.g.
 `datetime`, `julianday`, ...) work on that text. Booleans are the integers
 1 and 0.
 
+The number of rows changed is an integer; statements other than `INSERT`,
+`UPDATE` and `DELETE` return 0. `conn:getlastautoid()` returns the rowid of
+the last inserted row as a float, as in LuaSQL.
+
 ### Parameters
 
 How SQLite receives the parameters of `stmt:execute` and `conn:execute`
@@ -128,6 +133,10 @@ How SQLite receives the parameters of `stmt:execute` and `conn:execute`
 - **All parameters are checked first**: names, positions and dates of all
   parameters of an execute are checked before the first one is bound, so an
   error binds nothing.
+- **`stmt:reset()` is not `sqlite3_reset()`** of SQLite: it drops the
+  bound values (`sqlite3_clear_bindings`). `sqlite3_reset()` only sets a
+  statement back to its start and keeps the values; every execute does that
+  by itself.
 
 ## sqlean
 
@@ -195,32 +204,36 @@ Two consequences are worth knowing:
   and return `false` and a message if that fails.
 - A transaction of SQLite takes its write lock at the first change. Another
   connection that wants to write then gets `database is locked`, at once or
-  after its busy timeout (see Lock Timeout). A commit also needs all readers of other
-  connections to have finished their queries, else it fails with
+  after its busy timeout (see Lock Timeout). A commit also needs all readers
+  of other connections to have finished their queries, else it fails with
   `database is locked`; the transaction then stays open, and the commit can
   be tried again. In WAL mode (`PRAGMA journal_mode = WAL`) readers do not
   block a commit.
-- **After some errors SQLite rolls back the whole transaction**, not only
-  the statement: a full disk (`database or disk is full`), an I/O error,
-  too little memory, a busy database or an interrupt, depending on the
-  statement, and always a conflict with `ON CONFLICT ROLLBACK` and
-  `RAISE(ROLLBACK, ...)` in a trigger. The changes before the error are then
-  lost. The driver adds `(LuaSQL: SQLite rolled back the transaction)` to
-  the message of such an error, in both modes:
 
-      LuaSQL: database or disk is full (LuaSQL: SQLite rolled back the transaction)
+### Errors That End the Transaction
 
-  With autocommit off, the driver begins a new transaction before the next
-  execute, so the statements after the error still need `conn:commit()`. A
-  `conn:commit()` directly after the error returns `false` and
-  `no transaction is active` (and begins a new transaction); after further
-  statements it commits only those. With autocommit on and a transaction
-  begun by SQL, a `conn:commit()` directly after the error returns the same
-  `false` and message, although no transaction is open any more; after a
-  further execute it returns `true`. `conn:rollback()` returns `true` in
-  both modes. Check the result of each statement, and call
-  `conn:rollback()` after such an error if the work must be done as a
-  whole.
+After some errors SQLite rolls back the whole transaction, not only the
+statement: a full disk (`database or disk is full`), an I/O error, too
+little memory, a busy database or an interrupt, depending on the statement,
+and always a conflict with `ON CONFLICT ROLLBACK` and `RAISE(ROLLBACK, ...)`
+in a trigger. The changes before the error are then lost. The driver adds
+`(LuaSQL: SQLite rolled back the transaction)` to the message of such an
+error, in both modes:
+
+```
+LuaSQL: database or disk is full (LuaSQL: SQLite rolled back the transaction)
+```
+
+With autocommit off, the driver begins a new transaction before the next
+execute, so the statements after the error still need `conn:commit()`. A
+`conn:commit()` directly after the error returns `false` and
+`no transaction is active` (and begins a new transaction); after further
+statements it commits only those. With autocommit on and a transaction
+begun by SQL, a `conn:commit()` directly after the error returns the same
+`false` and message, although no transaction is open any more; after a
+further execute it returns `true`. `conn:rollback()` returns `true` in both
+modes. Check the result of each statement, and call `conn:rollback()` after
+such an error if the work must be done as a whole.
 
 ## Threads
 
@@ -237,10 +250,6 @@ These come from SQLite, not from the driver, and are kept as they are:
 - **A placeholder that never got a value is NULL**, also after
   `stmt:reset()` and in `conn:execute` without parameters. SQLite reports no
   error for it (Oracle does).
-- **`stmt:reset()` is not `sqlite3_reset()`** of SQLite: it drops the
-  bound values (`sqlite3_clear_bindings`). `sqlite3_reset()` only sets a
-  statement back to its start and keeps the values; every execute does that
-  by itself.
 - **A name that occurs twice is one parameter**, also by position:
   `SELECT :a + :a` takes one variable argument. `?NNN` sets the number of
   parameters: `SELECT ?5` takes five variable arguments. In Oracle, every
@@ -248,9 +257,6 @@ These come from SQLite, not from the driver, and are kept as they are:
 - **Only the first statement of a text is run** by `conn:execute` and
   prepared by `conn:prepare`; the rest is ignored without an error. A text
   without a statement (`""`, `";"`, only a comment) returns 0.
-- **The number of rows changed** is an integer. Statements other than
-  `INSERT`, `UPDATE` and `DELETE` return 0. `conn:getlastautoid()` returns
-  the rowid of the last inserted row as a float, as in LuaSQL.
 - **`BEGIN`, `COMMIT` and `ROLLBACK` through `conn:execute` go past the
   driver.** With autocommit off a transaction of the driver is always open,
   so `BEGIN` by SQL fails (`cannot start a transaction within a

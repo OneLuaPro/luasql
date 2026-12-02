@@ -23,8 +23,9 @@ All objects follow the same rules:
 
 - A call that fails in the database returns `nil` (or `false`) and an error
   message. The message starts with `LuaSQL:`, followed by the message of
-  SQLite. A wrong use of the API raises an error instead: a closed object,
-  an argument of the wrong type, an invalid parameter.
+  SQLite, except the messages of `close` (e.g. `There are open cursors`). A
+  wrong use of the API raises an error instead: a closed object, an argument
+  of the wrong type, an invalid parameter.
 - An object is closed by its `close` method, by a to-be-closed variable
   (`<close>`) or by the garbage collector.
 - An object can be closed only after the objects it created: an environment
@@ -396,6 +397,7 @@ result closes it at the first call.
 @treturn[3] nil
 @treturn[3] string error message, e.g. `database is locked`; the cursor is
 then closed
+@raise if the cursor is closed
 @usage
 local row = cur:fetch({}, "a")
 while row do
@@ -521,6 +523,7 @@ the name (e.g. the name of the column or the text of an expression) and
 does not promise to keep it, so give an alias where the name matters.
 @function getcolnames
 @treturn table list of the names, in the order of the columns
+@raise if the cursor is closed
 */
 /*
 ** Return the list of field names.
@@ -543,6 +546,7 @@ no declared type and gives `""`. The declared type says nothing about the
 values, see @{cursor:fetch}.
 @function getcoltypes
 @treturn table list of the type names, in the order of the columns
+@raise if the cursor is closed
 */
 /*
 ** Return the list of field types.
@@ -1132,7 +1136,8 @@ parameters nothing is bound, and every placeholder is NULL.
 @treturn[2] integer the number of rows changed, for any other statement
 @treturn[3] nil
 @treturn[3] string error message
-@raise if a parameter is not valid, as in @{statement:execute}
+@raise if the connection is closed or a parameter is not valid, as in
+@{statement:execute}
 @usage
 local n = assert(conn:execute("UPDATE emp SET sal = sal * 1.1 WHERE dept = ?", 10))
 print(n .. " rows updated")
@@ -1201,6 +1206,7 @@ execute returns 0.
 @treturn[1] statement the prepared statement
 @treturn[2] nil
 @treturn[2] string error message, e.g. for a syntax error
+@raise if the connection is closed
 @usage
 local stmt = assert(conn:prepare("INSERT INTO emp (id, name) VALUES (?, ?)"))
 assert(stmt:execute(1, "Smith"))
@@ -1279,10 +1285,10 @@ of variable arguments, a date or time not in the form of @{type}, or an
 error of SQLite such as a failed constraint. It ends with
 `(LuaSQL: SQLite rolled back the transaction)` if SQLite has rolled back
 the whole transaction
-@raise if a cursor of the statement is open, or if a parameter is not
-valid: mixed keys, a Lua type that cannot be bound (e.g. a function), a
-table that is not a pair, an unknown type constant, or a value that does not
-match its type
+@raise if the statement is closed, if a cursor of the statement is open,
+or if a parameter is not valid: mixed keys, a Lua type that cannot be bound
+(e.g. a function), a table that is not a pair, an unknown type constant, or
+a value that does not match its type
 @usage
 local stmt = assert(conn:prepare("SELECT name FROM emp WHERE id = :id"))
 local cur = assert(stmt:execute(7))
@@ -1342,7 +1348,7 @@ anyway.
 
 @function reset
 @treturn boolean `true`
-@raise if a cursor of the statement is open
+@raise if the statement is closed or a cursor of the statement is open
 */
 static int stmt_reset(lua_State *L)
 {
@@ -1479,6 +1485,7 @@ after a further execute the result is `true` again.
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`
 @treturn[2] string error message
+@raise if the connection is closed
 */
 /*
 ** Commit the current transaction.
@@ -1530,6 +1537,7 @@ if none is open, the result is `true`.
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`
 @treturn[2] string error message
+@raise if the connection is closed
 */
 /*
 ** Rollback the current transaction.
@@ -1565,6 +1573,7 @@ This is `sqlite3_last_insert_rowid`: 0 if no row was inserted yet. The
 value is a float, as in LuaSQL.
 @function getlastautoid
 @treturn number the rowid
+@raise if the connection is closed
 */
 static int conn_getlastautoid(lua_State *L)
 {
@@ -1592,6 +1601,7 @@ Turning autocommit on rolls back an open transaction.
 @treturn[2] boolean `false`
 @treturn[2] string error message, if the `BEGIN` or the rollback fails;
 autocommit then stays as it was
+@raise if the connection is closed
 */
 /*
 ** Set "auto commit" property of the connection.
@@ -1643,8 +1653,9 @@ once, whatever the value; see the @{04-sqlite3.md|SQLite topic}.
 @tparam string name the name of the option, `"locktimeout"`
 @tparam integer value the value
 @treturn boolean `true`
-@raise for an unknown option, or a value that is not a number with an
-integral value from -1 to 2147483647 (e.g. `1.5`, `-2`, `"100"`)
+@raise if the connection is closed, for an unknown option, or for a value
+that is not a number with an integral value from -1 to 2147483647 (e.g.
+`1.5`, `-2`, `"100"`)
 @usage
 conn:setoption("locktimeout", 5000)   -- wait up to 5 seconds
 conn:setoption("locktimeout", 0)      -- report a lock at once
@@ -1694,7 +1705,7 @@ SQLite (2147483647).
 @treturn[1] integer the value
 @treturn[2] nil
 @treturn[2] string error message, if SQLite cannot read the value
-@raise for an unknown option
+@raise if the connection is closed, or for an unknown option
 */
 /*
 ** Returns the value of an option; raises an error for an unknown option.
@@ -1774,8 +1785,8 @@ integer, a numeric string is taken as its number.
 @treturn[1] connection the new connection
 @treturn[2] nil
 @treturn[2] string error message, e.g. `unable to open database file`
-@raise if the timeout is outside the range of a C `int`
-(-2147483648 to 2147483647)
+@raise if the environment is closed, or if the timeout is outside the range
+of a C `int` (-2147483648 to 2147483647)
 @usage
 local conn = assert(env:connect("data.db"))
 local mem  = assert(env:connect(":memory:"))
