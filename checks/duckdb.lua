@@ -140,9 +140,11 @@ end
 print("-- DDL and DML")
 local r, e = exec("CREATE TABLE lt (id INTEGER PRIMARY KEY, txt VARCHAR,"
                   .. " num DOUBLE, d DATE)")
-check("create table returns 0", r == 0, e or r)
+check("create table returns 0", r == 0 and math.type(r) == "integer",
+      e or r)
 r, e = exec("INSERT INTO lt VALUES (1, '" .. TXT .. "', 3.5, '2026-11-08')")
-check("insert returns 1", r == 1, e or r)
+check("insert returns 1 as an integer",
+      r == 1 and math.type(r) == "integer", e or r)
 r, e = exec("UPDATE lt SET num = num + 1 WHERE id = 1")
 check("update returns 1", r == 1, e or r)
 r, e = exec("INSERT INTO lt (id) VALUES (1)")
@@ -168,7 +170,8 @@ if type(cur) == "userdata" then
    check("column types", types[1] == "INTEGER" and types[2] == "VARCHAR"
             and types[3] == "DOUBLE" and types[4] == "DATE",
          table.concat(types, ","))
-   check("numrows", cur:numrows() == 1, cur:numrows())
+   check("numrows is an integer", cur:numrows() == 1
+            and math.type(cur:numrows()) == "integer", cur:numrows())
    local id, txt, num, d, twice = cur:fetch()
    check("integer read back", id == 1 and math.type(id) == "integer", id)
    check("text read back with umlauts", txt == TXT, txt)
@@ -254,8 +257,8 @@ check("fetch on a closed cursor raises an error",
 print("-- empty statements")
 for _, sql in ipairs{ "", ";", "  ", "-- only a comment" } do
    r, e = exec(sql)
-   check(string.format("conn:execute(%q) returns 0", sql), r == 0,
-         e or tostring(r))
+   check(string.format("conn:execute(%q) returns 0", sql),
+         r == 0 and math.type(r) == "integer", e or tostring(r))
 end
 r, e = exec("", 1)
 check("empty statement with a parameter: nil, msg",
@@ -272,11 +275,9 @@ local function count()
    return scalar("SELECT COUNT(*) FROM lt")
 end
 r, e = conn:commit()
-check("commit with autocommit on: false, msg",
-      r == false and has(e, "no transaction is active"), e)
+check("commit with autocommit on, no transaction: true", r == true, e)
 r, e = conn:rollback()
-check("rollback with autocommit on: false, msg",
-      r == false and has(e, "no transaction is active"), e)
+check("rollback with autocommit on, no transaction: true", r == true, e)
 check("setautocommit(false)", conn:setautocommit(false) == true)
 check("setautocommit(false) twice", conn:setautocommit(false) == true)
 exec("INSERT INTO lt (id, txt) VALUES (2, 'rollback')")
@@ -397,6 +398,94 @@ do
    check("close with an open transaction", c2:close() == true)
    check("open transaction rolled back at close",
          scalar("SELECT COUNT(*) FROM lt WHERE id = 11") == 0)
+end
+
+print("-- transactions in autocommit mode")
+do
+   local c2 = assert(env:connect(FILE))
+   local function seen(id)
+      return scalar_on(c2, "SELECT COUNT(*) FROM lt WHERE id = ?", id)
+   end
+   local msg = "the transaction was aborted by an earlier error"
+   -- no transaction: true, and none is open afterwards
+   check("commit without a transaction: true", conn:commit() == true)
+   check("rollback without a transaction: true", conn:rollback() == true)
+   exec("INSERT INTO lt (id) VALUES (40)")
+   check("no transaction is open afterwards", seen(40) == 1)
+   -- a transaction begun by SQL is committed
+   check("BEGIN by SQL", exec("BEGIN") == 0)
+   exec("INSERT INTO lt (id) VALUES (41)")
+   check("the second connection does not see the row yet", seen(41) == 0)
+   r, e = conn:commit()
+   check("commit of a BEGIN by SQL: true", r == true, e)
+   check("the row is committed", seen(41) == 1)
+   check("a second commit: true", conn:commit() == true)
+   -- ... or rolled back
+   exec("BEGIN")
+   exec("INSERT INTO lt (id) VALUES (42)")
+   r, e = conn:rollback()
+   check("rollback of a BEGIN by SQL: true", r == true, e)
+   check("the row is gone", seen(42) == 0
+            and scalar("SELECT COUNT(*) FROM lt WHERE id = 42") == 0)
+   -- an aborted transaction begun by SQL
+   exec("BEGIN")
+   exec("INSERT INTO lt (id) VALUES (43)")
+   r, e = exec("INSERT INTO lt (id) VALUES (1)")
+   check("duplicate key after BEGIN by SQL: nil, msg",
+         r == nil and has(e, "Constraint Error"), e)
+   r, e = conn:commit()
+   check("commit of the aborted transaction: false, msg",
+         r == false and has(e, msg), e)
+   check("its earlier row is gone", seen(43) == 0)
+   check("a second commit: true, no transaction open",
+         conn:commit() == true)
+   exec("BEGIN")
+   exec("INSERT INTO lt (id) VALUES (44)")
+   exec("INSERT INTO lt (id) VALUES (1)")
+   r, e = conn:rollback()
+   check("rollback of the aborted transaction: true", r == true, e)
+   check("its row is gone", seen(44) == 0)
+   -- BEGIN and an insert in one conn:execute
+   r, e = exec("BEGIN; INSERT INTO lt (id) VALUES (45)")
+   check("BEGIN and INSERT in one execute", r == 1, e)
+   check("commit after it: true", conn:commit() == true)
+   check("the row is committed", seen(45) == 1)
+   -- an open cursor reads on after the commit
+   local cr = assert(exec("SELECT * FROM range(5000)"))
+   cr:fetch()
+   exec("BEGIN")
+   exec("INSERT INTO lt (id) VALUES (46)")
+   check("commit with an open cursor: true", conn:commit() == true)
+   local nread = 1
+   while cr:fetch() do nread = nread + 1 end
+   check("the cursor reads on after the commit", nread == 5000, nread)
+   check("the row is committed", seen(46) == 1)
+   -- setautocommit(false) takes over a transaction begun by SQL
+   exec("BEGIN")
+   exec("INSERT INTO lt (id) VALUES (47)")
+   r, e = conn:setautocommit(false)
+   check("setautocommit(false) with a BEGIN by SQL: true", r == true, e)
+   check("the row is not committed yet", seen(47) == 0)
+   check("commit commits the transaction taken over",
+         conn:commit() == true and seen(47) == 1)
+   exec("INSERT INTO lt (id) VALUES (48)")
+   check("then manual mode goes on",
+         conn:rollback() == true and seen(48) == 0)
+   assert(conn:setautocommit(true))
+   -- ... also an aborted one
+   exec("BEGIN")
+   exec("INSERT INTO lt (id) VALUES (49)")
+   exec("INSERT INTO lt (id) VALUES (1)")
+   r, e = conn:setautocommit(false)
+   check("setautocommit(false) after an abort: true", r == true, e)
+   r, e = conn:commit()
+   check("then commit: false, msg", r == false and has(e, msg), e)
+   check("the row is gone", seen(49) == 0)
+   exec("INSERT INTO lt (id) VALUES (49)")
+   check("a new transaction began",
+         seen(49) == 0 and conn:commit() == true and seen(49) == 1)
+   assert(conn:setautocommit(true))
+   check("close the second connection", c2:close() == true)
 end
 
 print("-- prepared statements: parameters stay bound, stmt:reset()")
@@ -768,7 +857,8 @@ do
    check("statement error: nil, msg",
          r == nil and has(e, "Constraint Error"), e)
    r, e = s:execute(21)
-   check("statement usable after an error", r == 1, e)
+   check("statement usable after an error",
+         r == 1 and math.type(r) == "integer", e)
    s:close()
 end
 
@@ -790,7 +880,8 @@ do
    check("without parameters a placeholder is an error of DuckDB",
          r == nil, e)
    r, e = exec("INSERT INTO lt (id, txt) VALUES (?, ?)", 30, "x")
-   check("DML with variable arguments", r == 1, e)
+   check("DML with variable arguments", r == 1
+            and math.type(r) == "integer", e)
    r, e = exec("INSERT INTO lt (id, txt) VALUES ($id, $t)",
                { id = 31, t = T.null })
    check("DML with a table", r == 1, e)

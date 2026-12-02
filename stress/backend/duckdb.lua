@@ -228,9 +228,6 @@ return {
    namesCaseSensitive = false,
    -- A boolean bound as a plain value, read back as text.
    boolText = { [true] = "true", [false] = "false" },
-   -- Row counts of luasql.duckdb are floats, as in upstream LuaSQL.
-   rowCountFloat = "row counts are floats in luasql.duckdb (as in"
-      .. " LuaSQL), e.g. 1.0",
    -- Used by the volume scenario. The binary table keeps at most 16 rows
    -- (slot $1 % 16 is replaced), so the file does not grow. No full
    -- database cases: DuckDB has no limit for the size of a database.
@@ -325,8 +322,6 @@ return {
    -- DDL is part of the transaction in DuckDB.
    txDdl = "CREATE TABLE luastress_txddl (x INTEGER)",
    txDdlUndo = "DROP TABLE IF EXISTS luastress_txddl",
-   -- commit() and rollback() in autocommit mode (luasql.duckdb).
-   noTransactionError = "no transaction is active",
    transactionLimits = {
       enableAutocommit = "setautocommit(true) rolls back an open"
          .. " transaction (luasql.duckdb)",

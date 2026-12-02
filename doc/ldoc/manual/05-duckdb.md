@@ -214,13 +214,22 @@ Two things are worth knowing:
   transaction is always open. If the driver cannot begin the next one,
   `commit` and `rollback` still return `true`, since the data is committed
   or rolled back; the next execute begins it. Calling
-  `setautocommit(false)` again does nothing.
+  `setautocommit(false)` again does nothing. If a transaction begun by SQL
+  (`BEGIN`) is open, `setautocommit(false)` takes it over instead of
+  beginning a new one; the driver asks DuckDB first, as `commit` does
+  with autocommit on.
 - `conn:setautocommit(true)` rolls back an open transaction.
 - `conn:close()`, the garbage collector and a to-be-closed variable roll
   back an open transaction.
-- In autocommit mode there is no transaction: `conn:commit()` and
-  `conn:rollback()` return `false` and
-  `LuaSQL: TransactionContext Error: cannot commit - no transaction is active`.
+- With autocommit on, `conn:commit()` and `conn:rollback()` return `true`
+  when no transaction is open. A transaction begun by SQL (`BEGIN`) is
+  committed or rolled back, with the result as with autocommit off. The C
+  API of DuckDB cannot tell whether a transaction is open, so the driver
+  asks with two queries of `txid_current()`, which give the same id within
+  a transaction and different ids outside. This costs about two queries per
+  call: on Windows with DuckDB 1.5.6 and a database file, about 0.5 ms per
+  `commit` or `rollback` with autocommit on, against about 0.23 ms for a
+  `SELECT 1`. With autocommit off nothing changes.
 - **After an error in the execution of a statement DuckDB aborts the
   transaction**: a value that cannot be converted or is out of range, a
   failed constraint, an error of `error()`, an I/O error, or a conflict
@@ -233,7 +242,10 @@ Two things are worth knowing:
   failed statement: `conn:commit()` then rolls back, begins the next
   transaction and returns `false` and
   `LuaSQL: the transaction was aborted by an earlier error and has been
-  rolled back`. `conn:rollback()` works as usual.
+  rolled back`. With autocommit on, `conn:commit()` notices it in a
+  transaction begun by SQL, rolls it back and returns the same. A
+  transaction that `setautocommit(false)` takes over is rolled back by the
+  next `conn:commit()` in the same way. `conn:rollback()` works as usual.
 - **Transactions of different connections** are isolated from each other
   (snapshot isolation): a change becomes visible to another transaction
   only after its commit. Two transactions that change the same
@@ -262,8 +274,7 @@ These come from DuckDB, not from the driver, and are kept as they are:
   more give `Cannot prepare multiple statements at once!`. A text without a
   statement (`""`, `";"`, only a comment) returns 0 from `conn:execute`;
   `conn:prepare` gives `nil` and `No statement to prepare!`.
-- **The number of rows changed** is a float, e.g. `1.0`, as in LuaSQL.
-  Statements that change no rows, e.g. `CREATE`, return 0.
+- **Statements that change no rows**, e.g. `CREATE`, return 0.
 - **`BEGIN`, `COMMIT` and `ROLLBACK` through `conn:execute` go past the
   driver.** With autocommit off a transaction of the driver is always open,
   so `BEGIN` by SQL fails (`cannot start a transaction within a
@@ -272,8 +283,11 @@ These come from DuckDB, not from the driver, and are kept as they are:
   by SQL, `conn:commit()` fails with `no transaction is active`, and after
   a `ROLLBACK` by SQL `conn:rollback()` returns `true`. A `COMMIT` by SQL of
   an aborted transaction reports a success and drops its changes. With
-  autocommit off, use `conn:commit()` and `conn:rollback()`, not `COMMIT`
-  and `ROLLBACK` by SQL.
+  several statements in one `conn:execute` only the last one counts: after
+  `COMMIT; BEGIN` the driver takes no transaction as open, and the next
+  execute fails with `cannot start a transaction within a transaction`,
+  which aborts the transaction begun by SQL. With autocommit off, use
+  `conn:commit()` and `conn:rollback()`, not `COMMIT` and `ROLLBACK` by SQL.
 - **An internal error of DuckDB** (`INTERNAL Error: ...`) makes the
   database object unusable: every statement then fails with `database has
   been invalidated because of a previous fatal error`, on all connections
@@ -303,11 +317,16 @@ common to all drivers, among them the handling of errors, are in the
   (`"42"`, `"true"`), cuts strings at `"\0"` and returns a `BLOB` as escaped
   text. `DECIMAL` and the other types stay text, so a number like `1.5` in SQL
   is still the string `"1.5"`.
-- **`conn:setautocommit(false)` begins a transaction at once**, and with
-  autocommit off a transaction is always open: `commit` and `rollback` begin
-  the next one, also when they fail, and after a `COMMIT` or `ROLLBACK` by SQL
-  the next execute begins one. LuaSQL only notes the mode: the statements
-  before the first `commit` are committed at once and cannot be rolled back.
+- **Row counts are integers**: `conn:execute` and `stmt:execute` return the
+  number of rows changed, and `cur:numrows()` the number of rows of a result,
+  as an integer (`1`); LuaSQL returns floats (`1.0`). This shows in output
+  and with `math.type`; in comparisons `1 == 1.0`.
+- **`conn:setautocommit(false)` begins a transaction at once**, unless a
+  transaction begun by SQL is open, which it takes over; with autocommit off
+  a transaction is always open: `commit` and `rollback` begin the next one,
+  also when they fail, and after a `COMMIT` or `ROLLBACK` by SQL the next
+  execute begins one. LuaSQL only notes the mode: the statements before the
+  first `commit` are committed at once and cannot be rolled back.
 - **`conn:setautocommit(true)` rolls back an open transaction**; LuaSQL leaves
   it open, and the following statements run in it.
 - **`conn:commit()` returns `false` and a message** when DuckDB has aborted
@@ -328,10 +347,16 @@ common to all drivers, among them the handling of errors, are in the
   second connection to an open file fails, and so does a new connection after
   the first one is closed; on Linux the second connection works on a copy of
   its own, and changes can get lost.
-- **Transactions:** `commit` and `rollback` in autocommit mode return `false`
-  and the message of DuckDB (`no transaction is active`); LuaSQL: `commit`
-  returns `false` without a message, `rollback` fails without a usable
-  message.
+- **Transactions:** with autocommit on, `commit` and `rollback` return `true`
+  when no transaction is open. A transaction begun by SQL is committed or
+  rolled back, with the result as with autocommit off; if DuckDB has aborted
+  it, `commit` rolls it back and returns `false` and a message. LuaSQL:
+  `commit` sends `COMMIT` and returns `false` without a message in every
+  case, also when it committed a transaction begun by SQL, and when DuckDB
+  dropped an aborted one; `rollback` without a transaction fails without a
+  usable message. Earlier versions of this fork returned `true` from
+  `commit` when DuckDB dropped an aborted transaction begun by SQL, also
+  after a `setautocommit(false)` had failed on it.
 - **Transactions:** `conn:rollback()` with autocommit off returns `true` if no
   transaction is open (e.g. after a `COMMIT` by SQL) and begins the next one;
   LuaSQL fails then.

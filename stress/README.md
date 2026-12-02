@@ -818,7 +818,6 @@ Tested with DuckDB 1.5.6, linked statically into the `luasql.duckdb` of OneLuaPr
 | `concurrency`  | `lockNowait`                                 | a conflict with another transaction aborts the transaction of B: every further statement fails until it is rolled back                 |
 | `transactions` | `enableAutocommit`                           | `setautocommit(true)` rolls back an open transaction                                                                                   |
 | `transactions` | `errorKeepsWork`                             | an error in a statement aborts the whole transaction: every further statement fails, `commit()` rolls back and gives `false` and a message |
-| `transactions` | `rowCountType`                               | row counts are floats in `luasql.duckdb`, as in LuaSQL, e.g. `1.0`                                                                      |
 | `volume`       | `bulkInsert`, `lobInsert`, `bigRollback` (process memory) | DuckDB keeps the rows of the growing table, and those of the open transaction until the rollback, in the process          |
 | `dataTypes`    | `int2pow53plus1`, `plainInt53plus1`, `intMax`, `plainIntMax` | column `n` is `DOUBLE` (`DECIMAL`, the exact type of DuckDB, is read as text by `luasql.duckdb`): integers above 2^53 lose digits |
 | `dataTypes`    | `floatOverflow`                              | column `n` is `DOUBLE`, which holds 1e200                                                                                              |
@@ -837,7 +836,7 @@ Tested with DuckDB 1.5.6, linked statically into the `luasql.duckdb` of OneLuaPr
 - Placeholders are `$1`, `$2`, ... and `$name` (a key without prefix gets `$`); DuckDB does not tell `$a` and `$A` apart, and `:name` is a parser error. A placeholder that never got a value gives `nil` and a message, also after `stmt:reset()`.
 - A Lua integer is bound as `BIGINT`. DuckDB does not convert it to an `INTEGER` argument of a function such as `rpad` at the execute (`Binder Error`); the SQL needs a `CAST`.
 - A text without a statement (`""`) gives the row count 0 through `conn:execute`, but `nil` and a message through `conn:prepare`.
-- DDL is part of the transaction: `ddlCommits` passes. `conn:commit()` and `conn:rollback()` in autocommit mode give `false` and `no transaction is active`.
+- DDL is part of the transaction: `ddlCommits` passes. `conn:commit()` and `conn:rollback()` in autocommit mode give `true` when no transaction is open.
 - Scenario `soak` runs with lanes: each worker changes rows of its own ids, so their transactions do not conflict.
 
 **Not covered with DuckDB yet:** `prefetch` (`luasql.duckdb` has no options), `warnings` (DuckDB has no warnings of this kind), `connectionLoss` and case `killDuringCall` (there is no session to kill), cases `lockWait` and `deadlock` (see above), `savepoint` (DuckDB has no `SAVEPOINT`), the cases of `volume` with a full database and `maxLength` (DuckDB has no size limit for a database), `badColumnType` of `errorPaths` (the error comes at the fetch, as in `fetchError`), the WAL cases of `concurrency` (SQLite only) and the cases of `dataTypes` for time zones, intervals, row ids and hex text in binary columns (see [`doc/dataTypes-duckdb.md`](doc/dataTypes-duckdb.md)).

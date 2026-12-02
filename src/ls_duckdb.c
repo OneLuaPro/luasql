@@ -890,15 +890,15 @@ static int cur_getcoltypes(lua_State *L) {
 Returns the number of rows of the result.
 
 The whole result is read at the execute, so the number is known before the
-first `fetch`. It is a float, as the row counts of LuaSQL.
+first `fetch`.
 @function numrows
-@treturn number the number of rows
+@treturn integer the number of rows
 */
 /*
 ** Push the number of rows.
 */
 static int cur_numrows(lua_State *L) {
-    lua_pushnumber(L, (lua_Number)duckdb_row_count(&getcursor(L)->result));
+    lua_pushinteger(L, (lua_Integer)duckdb_row_count(&getcursor(L)->result));
     return 1;
 }
 
@@ -1007,6 +1007,60 @@ static void tx_check_aborted(conn_data *conn) {
     duckdb_destroy_result(&res);
 }
 
+/* message of commit after DuckDB aborted the transaction */
+#define TX_ABORTED_MSG LUASQL_PREFIX "the transaction was aborted by an " \
+    "earlier error and has been rolled back"
+
+/*
+** States of tx_probe.
+*/
+#define TX_PROBE_NONE    0  /* no transaction is open */
+#define TX_PROBE_OPEN    1  /* a transaction is open (BEGIN by SQL) */
+#define TX_PROBE_ABORTED 2  /* an open transaction is aborted */
+#define TX_PROBE_FAILED  3  /* the probe failed; false + message pushed */
+
+/*
+** In autocommit mode: is a transaction open, begun by SQL? The C API
+** cannot tell. Two SELECT txid_current() give the same id in one
+** transaction and different ids outside, where each statement runs in a
+** transaction of its own. In an aborted transaction the probe fails with
+** an error of type TRANSACTION. If the ids cannot be read, they stay 0
+** and count as the same: the caller then sends COMMIT or ROLLBACK, and DuckDB
+** reports an error if no transaction is open.
+*/
+static int tx_probe(lua_State *L, conn_data *conn) {
+    uint64_t id[2] = { 0, 0 };
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        duckdb_result res;
+        duckdb_data_chunk chunk;
+        if (duckdb_query(conn->con, "SELECT txid_current()", &res)
+            != DuckDBSuccess) {
+            int state = TX_PROBE_ABORTED;
+            if (duckdb_result_error_type(&res) != DUCKDB_ERROR_TRANSACTION) {
+                lua_pushboolean(L, 0);
+                lua_pushfstring(L, LUASQL_PREFIX "%s",
+                                duckdb_result_error(&res));
+                state = TX_PROBE_FAILED;
+            }
+            duckdb_destroy_result(&res);
+            return state;
+        }
+        if (duckdb_column_type(&res, 0) == DUCKDB_TYPE_UBIGINT) {
+            chunk = duckdb_fetch_chunk(res);
+            if (chunk != NULL) {
+                if (duckdb_data_chunk_get_size(chunk) > 0)
+                    id[i] = ((uint64_t *)duckdb_vector_get_data(
+                                 duckdb_data_chunk_get_vector(chunk, 0)))[0];
+                duckdb_destroy_data_chunk(&chunk);
+            }
+        }
+        duckdb_destroy_result(&res);
+    }
+    return (id[0] == id[1]) ? TX_PROBE_OPEN : TX_PROBE_NONE;
+}
+
 /*
 ** Pushes nil and the message of a failed execution and frees the result.
 ** Returns 2.
@@ -1040,9 +1094,9 @@ static int exec_result(lua_State *L, int conn_idx, conn_data *conn,
     }
     /* no tuples returned; an empty text has no columns */
     if (duckdb_result_return_type(*res) == DUCKDB_RESULT_TYPE_QUERY_RESULT)
-        lua_pushnumber(L, 0);
+        lua_pushinteger(L, 0);
     else
-        lua_pushnumber(L, (lua_Number)duckdb_rows_changed(res));
+        lua_pushinteger(L, (lua_Integer)duckdb_rows_changed(res));
     duckdb_destroy_result(res);
     return 1;
 }
@@ -1390,7 +1444,7 @@ twice counts once), else the result is `nil` and a message.
 @tparam string sql the SQL statement
 @param[opt] ... a table of parameters, or the parameters themselves
 @treturn[1] cursor a cursor for a query
-@treturn[2] number the number of rows changed, for any other statement
+@treturn[2] integer the number of rows changed, for any other statement
 @treturn[3] nil
 @treturn[3] string error message
 @raise if a parameter is not valid, as in @{statement:execute}
@@ -1528,7 +1582,7 @@ its last row, before the next execute.
 @function execute
 @param[opt] ... a table of parameters, or the parameters themselves
 @treturn[1] cursor a cursor for a query
-@treturn[2] number the number of rows changed, for any other statement
+@treturn[2] integer the number of rows changed, for any other statement
 @treturn[3] nil
 @treturn[3] string error message, e.g. for an unknown name, a wrong number
 of variable arguments, a date or time not in the form of @{type}, a string
@@ -1689,8 +1743,13 @@ after an error in a statement, the driver rolls it back instead and returns
 `false`: DuckDB would report the commit as a success and drop the changes.
 If the driver cannot begin the new transaction after a successful commit,
 the result is still `true`: the data is committed, and the next execute
-begins the transaction. With autocommit on there is no transaction, and
-DuckDB reports an error.
+begins the transaction.
+
+With autocommit on, the driver first asks DuckDB whether a transaction is
+open (two queries of `txid_current()`). Without one the result is `true`.
+A transaction begun by SQL (`BEGIN`) is committed as with autocommit off;
+an aborted one is rolled back, and the result is `false` with the message
+above.
 @function commit
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`
@@ -1704,23 +1763,37 @@ back`
 ** COMMIT (DuckDB has ended the transaction then). A transaction that
 ** DuckDB has aborted after an error is rolled back: DuckDB would report
 ** its COMMIT as a success and discard the changes.
+** In autocommit mode the probe tells whether a transaction begun by SQL
+** is open; without one the result is true and nothing is sent.
 */
 static int conn_commit(lua_State *L) {
     conn_data *conn = getconnection(L);
 
     if (conn->auto_commit) {
-        if (!tx_exec(L, conn, "COMMIT", 1))
-            return 2;
-        lua_pushboolean(L, 1);
-        return 1;
+        switch (tx_probe(L, conn)) {
+            case TX_PROBE_NONE:
+                lua_pushboolean(L, 1);
+                return 1;
+            case TX_PROBE_OPEN:
+                if (!tx_exec(L, conn, "COMMIT", 1))
+                    return 2;
+                lua_pushboolean(L, 1);
+                return 1;
+            case TX_PROBE_ABORTED:
+                (void)tx_exec(L, conn, "ROLLBACK", 0);
+                lua_pushboolean(L, 0);
+                lua_pushliteral(L, TX_ABORTED_MSG);
+                return 2;
+            default:
+                return 2;
+        }
     }
     if (conn->tx_aborted) {
         (void)tx_exec(L, conn, "ROLLBACK", 0);
         conn->tx_aborted = 0;
         conn->tx_closed = !tx_exec(L, conn, "BEGIN", 0);
         lua_pushboolean(L, 0);
-        lua_pushliteral(L, LUASQL_PREFIX "the transaction was aborted by an "
-                        "earlier error and has been rolled back");
+        lua_pushliteral(L, TX_ABORTED_MSG);
         return 2;
     }
     if (!tx_exec(L, conn, "COMMIT", 1)) {
@@ -1744,8 +1817,11 @@ Rolls back the current transaction.
 With autocommit off, a new transaction begins after the rollback. If no
 transaction is open (e.g. after a `COMMIT` by SQL), only the new one
 begins, and the result is `true`. If the driver cannot begin the new
-transaction, the result is still `true`; the next execute begins it. With
-autocommit on there is no transaction, and DuckDB reports an error.
+transaction, the result is still `true`; the next execute begins it.
+
+With autocommit on, the driver first asks DuckDB whether a transaction is
+open, as @{connection:commit} does. Without one the result is `true`; a
+transaction begun by SQL, also an aborted one, is rolled back.
 @function rollback
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`
@@ -1754,15 +1830,26 @@ autocommit on there is no transaction, and DuckDB reports an error.
 /*
 ** Rollback the current transaction.
 ** In manual mode a new transaction begins afterwards.
+** In autocommit mode the probe tells whether a transaction begun by SQL
+** is open; without one the result is true and nothing is sent.
 */
 static int conn_rollback(lua_State *L) {
     conn_data *conn = getconnection(L);
 
     if (conn->auto_commit) {
-        if (!tx_exec(L, conn, "ROLLBACK", 1))
-            return 2;
-        lua_pushboolean(L, 1);
-        return 1;
+        switch (tx_probe(L, conn)) {
+            case TX_PROBE_NONE:
+                lua_pushboolean(L, 1);
+                return 1;
+            case TX_PROBE_OPEN:
+            case TX_PROBE_ABORTED:
+                if (!tx_exec(L, conn, "ROLLBACK", 1))
+                    return 2;
+                lua_pushboolean(L, 1);
+                return 1;
+            default:
+                return 2;
+        }
     }
     /* no transaction is open after a failed BEGIN or a COMMIT by SQL */
     if (!conn->tx_closed && !tx_exec(L, conn, "ROLLBACK", 1))
@@ -1782,15 +1869,18 @@ Turns autocommit on or off.
 A new connection is in autocommit mode: DuckDB commits each statement when
 it succeeds. Turning autocommit off begins a transaction; it stays open
 until @{connection:commit} or @{connection:rollback}, which begin the next
-one. Turning it off again while it is off does nothing. Turning autocommit
-on rolls back an open transaction.
+one. If a transaction begun by SQL (`BEGIN`) is open, turning autocommit
+off takes it over instead of beginning a new one (the driver asks DuckDB
+first, as @{connection:commit} does); if DuckDB has aborted it, the next
+commit rolls it back and returns `false`. Turning it off again while it is
+off does nothing. Turning autocommit on rolls back an open transaction.
 
 @function setautocommit
 @tparam boolean on `true` to turn autocommit on, `false` to turn it off
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`
-@treturn[2] string error message, if the `BEGIN` or the rollback fails;
-autocommit then stays as it was
+@treturn[2] string error message, if the `BEGIN`, the rollback or the
+question to DuckDB fails; autocommit then stays as it was
 */
 /*
 ** Set "auto commit" property of the connection.
@@ -1803,6 +1893,8 @@ autocommit then stays as it was
 ** library's own built-in toggle and inherit its commit-on-enable
 ** behavior from there).
 ** If the ROLLBACK or the BEGIN fails, the mode stays as it was.
+** On disabling autocommit, a transaction begun by SQL is taken over: a
+** BEGIN would fail, and DuckDB would abort the open transaction.
 */
 static int conn_setautocommit(lua_State *L) {
     conn_data *conn = getconnection(L);
@@ -1816,12 +1908,25 @@ static int conn_setautocommit(lua_State *L) {
         conn->tx_closed = 0;
         conn->tx_aborted = 0;
     } else if (!new_value && conn->auto_commit == 1) {
-        /* Entering manual mode: open the transaction explicitly. */
-        if (!tx_exec(L, conn, "BEGIN", 1))
-            return 2;
+        /* Entering manual mode: take over a transaction begun by SQL,
+           else open the transaction explicitly. */
+        int aborted = 0;
+        switch (tx_probe(L, conn)) {
+            case TX_PROBE_NONE:
+                if (!tx_exec(L, conn, "BEGIN", 1))
+                    return 2;
+                break;
+            case TX_PROBE_OPEN:
+                break;
+            case TX_PROBE_ABORTED:
+                aborted = 1;
+                break;
+            default:
+                return 2;
+        }
         conn->auto_commit = 0;
         conn->tx_closed = 0;
-        conn->tx_aborted = 0;
+        conn->tx_aborted = (short)aborted;
     }
 
     lua_pushboolean(L, 1);
