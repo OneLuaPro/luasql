@@ -90,7 +90,7 @@ local upd = assert(conn:prepare(
    "UPDATE luasql_ex_person SET active = ? WHERE id = ?"))
 print(pcall(upd.execute, upd, { "yes", T.boolean }, 3))
 --> false   LuaSQL: value does not match declared luasql.type
-print(upd:execute(true, 3))   --> 1.0
+print(upd:execute(true, 3))   --> 1
 upd:close()
 
 -- an error in a statement aborts the transaction in DuckDB; the driver

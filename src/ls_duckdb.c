@@ -22,9 +22,12 @@ DuckDB that is worth knowing.
 All objects follow the same rules:
 
 - A call that fails in the database returns `nil` (or `false`) and an error
-  message. The message starts with `LuaSQL:`, followed by the message of
-  DuckDB. A wrong use of the API raises an error instead: a closed object,
-  an argument of the wrong type, an invalid parameter.
+  message that starts with `LuaSQL:`; a message of DuckDB follows, often
+  after a short text of the driver, e.g.
+  `LuaSQL: error executing statement. DuckDB: Constraint Error: ...`. Most
+  messages of `close` have no prefix, e.g. `There are open cursors`. A wrong
+  use of the API raises an error instead: a closed object, an argument of
+  the wrong type, an invalid parameter.
 - An object is closed by its `close` method, by a to-be-closed variable
   (`<close>`) or by the garbage collector.
 - An object can be closed only after the objects it created: an environment
@@ -690,7 +693,9 @@ result closes it at the first call.
 @treturn[2] nil after the last row
 @treturn[3] nil
 @treturn[3] string error message, for a type that cannot be read, e.g.
-`BIGNUM`: cast it to `VARCHAR` in the SQL
+`BIGNUM`: cast it to `VARCHAR` in the SQL; the cursor stays open, and the
+next `fetch` reads the next row
+@raise if the cursor is closed
 @usage
 local row = cur:fetch({}, "a")
 while row do
@@ -857,6 +862,7 @@ The name of a column is its alias (`AS`), else the name DuckDB chooses,
 e.g. the name of the column of a table or the text of an expression.
 @function getcolnames
 @treturn table list of the names, in the order of the columns
+@raise if the cursor is closed
 */
 /*
 ** Return the list of field names.
@@ -876,6 +882,7 @@ A type is named as DuckDB names it, e.g. `"INTEGER"`, `"VARCHAR"`,
 or `"STRUCT"`.
 @function getcoltypes
 @treturn table list of the type names, in the order of the columns
+@raise if the cursor is closed
 */
 /*
 ** Return the list of field types.
@@ -893,6 +900,7 @@ The whole result is read at the execute, so the number is known before the
 first `fetch`.
 @function numrows
 @treturn integer the number of rows
+@raise if the cursor is closed
 */
 /*
 ** Push the number of rows.
@@ -1447,7 +1455,8 @@ twice counts once), else the result is `nil` and a message.
 @treturn[2] integer the number of rows changed, for any other statement
 @treturn[3] nil
 @treturn[3] string error message
-@raise if a parameter is not valid, as in @{statement:execute}
+@raise if the connection is closed or a parameter is not valid, as in
+@{statement:execute}
 @usage
 local n = assert(conn:execute("UPDATE emp SET sal = sal * 1.1 WHERE dept = ?", 10))
 print(n .. " rows updated")
@@ -1515,6 +1524,7 @@ must hold exactly one statement.
 @treturn[2] nil
 @treturn[2] string error message, e.g. for a syntax error, an empty text or
 more than one statement
+@raise if the connection is closed
 @usage
 local stmt = assert(conn:prepare("INSERT INTO emp (id, name) VALUES (?, ?)"))
 assert(stmt:execute(1, "Smith"))
@@ -1587,10 +1597,10 @@ its last row, before the next execute.
 @treturn[3] string error message, e.g. for an unknown name, a wrong number
 of variable arguments, a date or time not in the form of @{type}, a string
 that is not UTF-8, or an error of DuckDB such as a failed constraint
-@raise if a cursor of the statement is open, or if a parameter is not
-valid: mixed keys, a Lua type that cannot be bound (e.g. a function), a
-table that is not a pair, an unknown type constant, or a value that does not
-match its type
+@raise if the statement is closed, if a cursor of the statement is open, or
+if a parameter is not valid: mixed keys, a Lua type that cannot be bound
+(e.g. a function), a table that is not a pair, an unknown type constant, or
+a value that does not match its type
 @usage
 local stmt = assert(conn:prepare("SELECT name FROM emp WHERE id = $id"))
 local cur = assert(stmt:execute(7))
@@ -1642,7 +1652,7 @@ execute gives an error of DuckDB (`Values were not provided ...`). This is
 
 @function reset
 @treturn boolean `true`
-@raise if a cursor of the statement is open
+@raise if the statement is closed or a cursor of the statement is open
 */
 /*
 ** Drops all parameters bound to the statement (duckdb_clear_bindings).
@@ -1756,6 +1766,7 @@ above.
 @treturn[2] string error message, e.g. `Failed to commit: ...` or
 `LuaSQL: the transaction was aborted by an earlier error and has been rolled
 back`
+@raise if the connection is closed
 */
 /*
 ** Commit the current transaction.
@@ -1826,6 +1837,7 @@ transaction begun by SQL, also an aborted one, is rolled back.
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`
 @treturn[2] string error message
+@raise if the connection is closed
 */
 /*
 ** Rollback the current transaction.
@@ -1881,6 +1893,7 @@ off does nothing. Turning autocommit on rolls back an open transaction.
 @treturn[2] boolean `false`
 @treturn[2] string error message, if the `BEGIN`, the rollback or the
 question to DuckDB fails; autocommit then stays as it was
+@raise if the connection is closed
 */
 /*
 ** Set "auto commit" property of the connection.
@@ -1950,6 +1963,7 @@ autocommit mode.
 @treturn[1] connection the new connection
 @treturn[2] nil
 @treturn[2] string error message, e.g. when another process holds the file
+@raise if the environment is closed
 @usage
 local conn = assert(env:connect("data.duckdb"))
 local mem  = assert(env:connect(":memory:"))

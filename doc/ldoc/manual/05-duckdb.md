@@ -5,8 +5,9 @@ server: a database is a single file, opened by the driver in the process of
 the Lua program, or a database in memory. OneLuaPro builds DuckDB into the
 driver together with a set of extensions, e.g. to read Parquet and Excel
 files, to query PostgreSQL, MySQL and SQLite databases or to read files
-over HTTPS (see Extensions below). It has been tested with DuckDB 1.5.6 on
-Windows and Linux.
+over HTTPS (see Extensions below). It has been tested with Lua 5.5 and
+DuckDB 1.5.6, on Windows built into OneLuaPro with its extensions and on
+Linux with the release library.
 
 ## Connecting
 
@@ -70,9 +71,10 @@ the Windows console to UTF-8 with `chcp 65001` to see them.
 - **`TIMESTAMP WITH TIME ZONE`** is written in UTC, e.g.
   `"2026-11-08 11:30:00+00"`. For another form, convert it in SQL, e.g.
   with `strftime`.
-- A few types cannot be read, e.g. `BIGNUM` and `VARIANT`: `fetch` returns
-  `nil` and `LuaSQL: cannot read a value of type BIGNUM in column 1, cast it
-  to VARCHAR in the SQL`. A cast such as `x::VARCHAR` reads them as text.
+- **A few types cannot be read**, e.g. `BIGNUM` and `VARIANT`: `fetch`
+  returns `nil` and `LuaSQL: cannot read a value of type BIGNUM in column 1,
+  cast it to VARCHAR in the SQL`. A cast such as `x::VARCHAR` reads them as
+  text. The cursor stays open, and the next `fetch` reads the next row.
 
 `cur:getcoltypes()` returns the names of the types, e.g. `"INTEGER"`,
 `"VARCHAR"`, `"TIMESTAMP WITH TIME ZONE"`; a `DECIMAL` with its width and
@@ -81,8 +83,8 @@ scale, e.g. `"DECIMAL(10,2)"`, and nested types without their details, e.g.
 
 The whole result of a query is read when it is executed, and it stays in
 memory until the cursor is closed: 100 000 rows of 4000 characters took
-about 400 MB in a test. For very large results, limit the rows in SQL or
-write them to a file with `COPY`.
+about 400 MB in a test (DuckDB 1.5.6 on Linux, a database file). For very
+large results, limit the rows in SQL or write them to a file with `COPY`.
 
 ### Parameters
 
@@ -145,11 +147,13 @@ error at the execute, e.g. `Conversion Error` for 3000000000 into an
   `SELECT $a + $a` takes one variable argument.
 - **All parameters are checked first**: names, positions and dates of all
   parameters of an execute are checked before the first one is bound, so an
-  error binds nothing.
+  error binds nothing; only a string that is not UTF-8 is found while
+  binding, and the parameters bound before it keep their new values.
 - **A placeholder without a value** gives `nil` and `Values were not
   provided for the following prepared statement parameters: ...`, also after
-  `stmt:reset()` (`duckdb_clear_bindings`), and in `conn:execute` without
-  parameters.
+  `stmt:reset()` (`duckdb_clear_bindings`); `conn:execute` without
+  parameters gives `Expected 1 parameters, but none were supplied` (with the
+  number of placeholders).
 
 ## Extensions
 
@@ -175,6 +179,9 @@ OneLuaPro and loaded on every connection, without `INSTALL` or `LOAD`:
 
 `SELECT * FROM duckdb_extensions()` lists them; they are described in the
 [documentation of DuckDB](https://duckdb.org/docs/stable/extensions/overview).
+The functional test `checks/duckdb_extensions.lua` of the fork tries each
+of them; the head of the file names what each scenario needs, e.g. the
+network, credentials or another DBMS.
 
 ```lua
 -- copy a table of an SQLite database into a Parquet file and read it back
@@ -192,7 +199,7 @@ Keep credentials out of the SQL text in the source code, e.g. in
 environment variables read by the program, or in secrets of DuckDB
 (`CREATE SECRET`), whose credential chains read them from the environment.
 
-Two things are worth knowing:
+These are worth knowing:
 
 - **An extension installed before with `INSTALL`** in the extension folder
   of DuckDB (e.g. `.duckdb\extensions` in the home folder of the user) is
@@ -202,8 +209,13 @@ Two things are worth knowing:
 - **`icu` is not built in.** Without it DuckDB has no time zones: there
   is no `current_date` and no `today()`, and `SET TimeZone` gives an
   error; `current_timestamp` and `now()` work.
-- Further extensions can be loaded from the repository of DuckDB with
+- **Further extensions** can be loaded from the repository of DuckDB with
   `INSTALL` and `LOAD`; this needs network access.
+- **Windows 7:** after a read from Azure with
+  `SET azure_transport_option_type = 'curl'`, `lua.exe` was seen not to
+  return from `os.exit`; on Windows 10, and with the default transport on
+  both, it ends normally. The cause is not known. Use the default transport
+  on Windows 7.
 
 ## Transactions
 
@@ -295,11 +307,14 @@ These come from DuckDB, not from the driver, and are kept as they are:
 - **An index stays in memory.** DuckDB does not manage the memory of
   indexes, e.g. of a primary key, with its buffer manager: in a test,
   `INSERT OR REPLACE` into a table with a primary key kept about 2.5 KB
-  per row in the process, also after `CHECKPOINT` and `DROP TABLE`, until
-  the database was closed.
+  per row in the process (DuckDB 1.5.6 on Windows, a database file), also
+  after `CHECKPOINT` and `DROP TABLE`, until the database was closed.
 - **Statements and cursors live on after their connection is gone** in
   DuckDB; the driver keeps the order of LuaSQL all the same: a connection
   with open cursors or statements cannot be closed.
+- **odbc_scanner repeats the whole connection string in its error
+  messages**, the password included. A program should not print or log such
+  a message as it is.
 
 ## Differences from lunarmodules/luasql
 
@@ -313,10 +328,18 @@ common to all drivers, among them the handling of errors, are in the
 
 - **Values are read by their type**: `BOOLEAN` as a boolean, the integer types
   up to `BIGINT` as integers, `FLOAT` and `DOUBLE` as floats, `VARCHAR` and
-  `BLOB` as strings of their full length; LuaSQL returns every value as text
-  (`"42"`, `"true"`), cuts strings at `"\0"` and returns a `BLOB` as escaped
-  text. `DECIMAL` and the other types stay text, so a number like `1.5` in SQL
-  is still the string `"1.5"`.
+  `BLOB` as strings of their full length; LuaSQL returns the values it can
+  read as text (`"42"`, `"true"`), cuts strings at `"\0"` and returns a `BLOB`
+  as escaped text. `DECIMAL` and the other types stay text, so a number like
+  `1.5` in SQL is still the string `"1.5"`.
+- **Values that LuaSQL reads as `nil` come as values.** LuaSQL reads every
+  value with `duckdb_value_varchar`, which gives no text for many types (with
+  DuckDB 1.5.6: `LIST`, `STRUCT`, `MAP`, `ARRAY`, `UNION`, `ENUM`, `UUID`,
+  `BIT`, `GEOMETRY`, `TIMESTAMP_S`, `TIMESTAMP_MS`, `TIMESTAMP_NS` and the
+  types with a time zone), so LuaSQL returns `nil`, as for NULL. The driver
+  returns their text, `GEOMETRY` as WKB bytes. For `BIGNUM` and `VARIANT`,
+  `fetch` returns `nil` and a message instead of the row; a loop that stops
+  at `nil` ends there.
 - **Row counts are integers**: `conn:execute` and `stmt:execute` return the
   number of rows changed, and `cur:numrows()` the number of rows of a result,
   as an integer (`1`); LuaSQL returns floats (`1.0`). This shows in output
@@ -334,10 +357,9 @@ common to all drivers, among them the handling of errors, are in the
   begins the next transaction), and when the commit fails, e.g. after a
   conflict with another transaction; LuaSQL returns `true` in both cases,
   while DuckDB has dropped the changes.
-- **`":memory:"` is a new database for each connection**, as in LuaSQL;
-  earlier versions of this fork shared one database in memory (and one file)
-  among the connections of an environment. `":memory:name"` shares a database
-  in memory by name.
+- **`":memory:name"` is shared by name**: all connections with the same name
+  use one database in memory, as long as one of them is open; LuaSQL opens a
+  new, empty database for each of them.
 
 ### Other changes
 
@@ -345,21 +367,9 @@ common to all drivers, among them the handling of errors, are in the
   cache for the whole process, also across environments and Lua states. LuaSQL
   opens a database for each connection and never closes it, so on Windows a
   second connection to an open file fails, and so does a new connection after
-  the first one is closed; on Linux the second connection works on a copy of
-  its own, and changes can get lost.
-- **Transactions:** with autocommit on, `commit` and `rollback` return `true`
-  when no transaction is open. A transaction begun by SQL is committed or
-  rolled back, with the result as with autocommit off; if DuckDB has aborted
-  it, `commit` rolls it back and returns `false` and a message. LuaSQL:
-  `commit` sends `COMMIT` and returns `false` without a message in every
-  case, also when it committed a transaction begun by SQL, and when DuckDB
-  dropped an aborted one; `rollback` without a transaction fails without a
-  usable message. Earlier versions of this fork returned `true` from
-  `commit` when DuckDB dropped an aborted transaction begun by SQL, also
-  after a `setautocommit(false)` had failed on it.
-- **Transactions:** `conn:rollback()` with autocommit off returns `true` if no
-  transaction is open (e.g. after a `COMMIT` by SQL) and begins the next one;
-  LuaSQL fails then.
+  the first one is closed; on Linux the second connection gets a database
+  object of its own on the same file, which does not see the changes of the
+  first, and changes can get lost.
 - **`conn:close()` with open cursors or statements** returns `false` and a
   message, as the LuaSQL manual says; LuaSQL closes the connection all the
   same.
@@ -368,16 +378,36 @@ common to all drivers, among them the handling of errors, are in the
 - **`cur:getcoltypes()`** names all types of DuckDB, e.g. `"DATE"` or
   `"DECIMAL(10,2)"`; LuaSQL gives `"UNKNOWN"` for all but eight of them.
 
+#### Transactions
+
+- **With autocommit on, `commit` and `rollback` return `true`** when no
+  transaction is open. A transaction begun by SQL is committed or rolled
+  back, with the result as with autocommit off; if DuckDB has aborted it,
+  `commit` rolls it back and returns `false` and a message. LuaSQL: `commit`
+  sends `COMMIT` and returns `false` without a message in every case, also
+  when it committed a transaction begun by SQL, and when DuckDB dropped an
+  aborted one; `rollback` without a transaction fails (see Fixes). Earlier
+  versions of this fork returned `true` from `commit` when DuckDB dropped an
+  aborted transaction begun by SQL, also after a `setautocommit(false)` had
+  failed on it.
+- **`conn:rollback()` with autocommit off returns `true`** if no transaction
+  is open (e.g. after a `COMMIT` by SQL) and begins the next one; LuaSQL
+  fails then (see Fixes).
+
 ### Additions
 
 Beyond what the fork adds to all drivers (see the
 @{01-introduction.md|introduction}):
 
 - names of parameters without `$`;
+- `luasql._CLIENTVERSION`, the version of DuckDB (e.g. `"v1.5.6"`);
 - the extensions built into OneLuaPro (see Extensions above).
 
 ### Fixes
 
 Among others, these faults of LuaSQL are fixed:
 
-- the memory of every value read was lost.
+- the memory of every value read was lost;
+- a `conn:rollback()` that DuckDB refused (e.g. with no transaction open)
+  built its message from an uninitialized pointer, which can crash the
+  program.

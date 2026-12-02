@@ -3,7 +3,8 @@
 --
 --   lua checks/duckdb.lua [<database file>]
 --
--- The database file is deleted before and after the run; by default it is
+-- The database file, a second one with 2 appended to its name and their
+-- .wal files are deleted before and after the run; by default the file is
 -- lt_duckdb.db in the folder of TEMP (or TMP, else /tmp).
 -- Exit code: 0 = all checks passed, 1 = at least one check failed.
 
