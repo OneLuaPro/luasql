@@ -31,6 +31,13 @@ Files
                   folder of TEMP)
   duckdb.lua      luasql.duckdb with a database file (by default in the
                   folder of TEMP)
+  duckdb_extensions.lua
+                  the extensions built into luasql.duckdb (parquet, json,
+                  excel, fts, spatial, vss, the scanners of SQLite,
+                  PostgreSQL, MySQL and ODBC, httpfs, azure, aws); the
+                  scenarios that need the network, credentials or another
+                  DBMS run only with their environment variables. The one
+                  exception to one file per driver.
   firebird.lua    luasql.firebird against a Firebird server
   postgres.lua    luasql.postgres against a PostgreSQL server
   mysql.lua       luasql.mysql against a MariaDB server
