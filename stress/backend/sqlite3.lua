@@ -262,9 +262,10 @@ return {
    -- Used by the concurrency scenario: a table with concRows rows (%d in
    -- concFill); a lock on row %d is the write lock of the whole database,
    -- taken by an UPDATE of the row (RETURNING gives the row, as SELECT
-   -- ... FOR UPDATE in Oracle). The wait of lockWaitTimeout is the busy
-   -- timeout of the connection (%d milliseconds); concLockWait ignores
-   -- its second %d. Values %d + 1 .. %d + second %d, and the same with
+   -- ... FOR UPDATE in Oracle). B sets the option locktimeout (the busy
+   -- timeout) before its transaction starts, 0 in lockNowait and 1000 ms
+   -- in lockWaitTimeout (lockTimeoutOption); concLockWait ignores its
+   -- second %d. Values %d + 1 .. %d + second %d, and the same with
    -- binds.
    concTableCreate = "CREATE TABLE luastress_conc (id INTEGER PRIMARY KEY,"
       .. " v TEXT)",
@@ -279,7 +280,6 @@ return {
       .. " RETURNING id",
    concLockWait = "UPDATE luastress_conc SET v = v WHERE id = %d"
       .. " RETURNING id",
-   concLockWaitSetup = "PRAGMA busy_timeout = %d",
    -- The WAL cases: a database file of their own (test settings to
    -- replace), switched to WAL mode, with walRows rows (v = id); its
    -- files are deleted before and after. Not the test file: in WAL
@@ -299,8 +299,18 @@ return {
    walUpdateAll = "UPDATE luastress_wal SET v = v + 100",
    walUpdateRow = "UPDATE luastress_wal SET v = v + 1 WHERE id = %d",
    walValue = "SELECT v FROM luastress_wal WHERE id = 1",
+   lockTimeoutOption = "locktimeout",
    lockBusyError = lockedError,
    lockTimeoutError = lockedError,
+   -- Integer options of luasql.sqlite3 (prefetch, optionValues): -1
+   -- waits without a limit (the largest busy timeout of SQLite,
+   -- 2147483647 ms, which reads back as -1, so it is not in the list),
+   -- 0 does not wait.
+   integerOptions = {
+      locktimeout = { valid = { -1, 0, 1, 300, 2147483646 },
+                      invalid = { 1.5, -2, 2147483648, "1000", true,
+                                  0 / 0, math.huge } },
+   },
    concurrencyLimits = {
       readerBlocksWriter = {
          error = lockedError,

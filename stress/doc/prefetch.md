@@ -59,7 +59,7 @@ Round trips per row, with blocks of rows: `luasql.oci8` fetches results with a L
 
 ## SQLite
 
-Skipped: `luasql.sqlite3` has no option `prefetch`.
+`luasql.sqlite3` has no option `prefetch`; its only option is `locktimeout`, the busy timeout in milliseconds. The scenario runs `optionValues` only, with `backend.integerOptions`: -1 (no limit), 0, 1, 300 and 2 147 483 646 are read back as set; 1.5, -2, 2 147 483 648, `"1000"`, `true`, NaN and infinity raise an error. 2 147 483 647, the largest busy timeout of SQLite, is left out: the driver reads it back as -1, which stands for that value.
 
 ## DuckDB
 
