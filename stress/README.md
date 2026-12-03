@@ -15,7 +15,7 @@ The suite is written for several DBMS. Everything specific to one DBMS lives in 
 | `luasql.odbc`     | PostgreSQL (psqlODBC), MariaDB (Connector/ODBC) | available |
 | `luasql.ado`      | PostgreSQL, MariaDB (ADO, MSDASQL and the ODBC drivers above) | available; no bind API (decision of 25 November 2026) |
 
-Many scenarios depend on prepared statements (`conn:prepare`, `stmt:execute`), which most LuaSQL drivers do not offer yet. The suite detects this at run time and skips what it cannot test, so it can serve as the acceptance test for prepared statements once a driver gets them. The suite was written alongside the further development of [LuaSQL](https://github.com/OneLuaPro/luasql) for [OneLuaPro](https://github.com/OneLuaPro) and relies on its extensions (prepared statements, `stmt:reset()`, `conn:setoption()`); it does not necessarily work with the official LuaSQL release of the [Lunar Modules project](https://github.com/lunarmodules/luasql).
+Many scenarios depend on prepared statements (`conn:prepare`, `stmt:execute`), which all drivers of this fork offer except `luasql.ado` (no bind API, on purpose). The suite detects at run time what a driver offers and skips what it cannot test. The suite was written alongside the further development of LuaSQL in [this fork](https://github.com/OneLuaPro/luasql) and relies on its extensions (prepared statements, `stmt:reset()`, `conn:setoption()`); it does not necessarily work with the official LuaSQL release of the [Lunar Modules project](https://github.com/lunarmodules/luasql).
 
 This file describes how to prepare and run the suite and how to read its results. Each scenario and step is described in detail, test by test, in its own file under [`doc/`](doc/).
 
@@ -37,7 +37,7 @@ Each DBMS needs its own preparation: the client library, the connection data and
 
 ### Oracle
 
-**Driver and client library:** The suite needs a `luasql.oci8` that creates its OCI (Oracle Call Interface) environment with `OCI_THREADED`. Without it, two threads using the driver at the same time crash the process; scenarios `threads` and `soak` depend on this. The Oracle client DLLs must be found by the loader, i.e. be in the `PATH` or next to the driver module; in OneLuaPro they are in `lib\3rdparty` of the installation. On Windows the current set of DLLs (Oracle Instant Client 23) is:
+**Driver and client library:** The suite needs a `luasql.oci8` that creates its OCI (Oracle Call Interface) environment with `OCI_THREADED`. Without it, two threads using the driver at the same time crash the process; scenarios `threads` and `soak` depend on this. The Oracle client DLLs must be found by the loader, i.e. be in the `PATH` or next to the driver module. On Windows the current set of DLLs (Oracle Instant Client 23) is:
 
 ```
 extks.dll fips.dll fips1403.dll legacy.dll oci.dll ociw32.dll orannz.dll oraociicus.dll orasql.dll pkcs11.dll
@@ -113,7 +113,7 @@ To remove the test user again: `DROP USER luatest CASCADE;` (and `DROP PROFILE l
 
 ### SQLite
 
-**Driver:** `luasql.sqlite3` brings SQLite with it; in OneLuaPro it is built against sqlean, SQLite with a set of extensions. The suite uses only plain SQLite, no function of sqlean.
+**Driver:** `luasql.sqlite3` brings SQLite with it; with the build option `LUASQL_SQLITE3_SQLEAN` (on by default), as in the tested build, it is built against sqlean, SQLite with a set of extensions. The suite uses only plain SQLite, no function of sqlean.
 
 **Connection data:** SQLite has no server, no users and no passwords. The test database is a file; one environment variable names it, and it is optional:
 
@@ -139,7 +139,7 @@ There are no admin variables: the admin connection is always a second connection
 
 ### DuckDB
 
-**Driver:** `luasql.duckdb` contains DuckDB; in OneLuaPro it is linked statically. The suite uses plain DuckDB and the JSON functions that come with it (`json_object`, type `JSON`).
+**Driver:** `luasql.duckdb` contains DuckDB, which runs in the process; the tested build links it statically. The suite uses plain DuckDB and the JSON functions that come with it (`json_object`, type `JSON`).
 
 **Connection data:** DuckDB has no server, no users and no passwords. The test database is a file; one environment variable names it, and it is optional:
 
@@ -165,7 +165,7 @@ There are no admin variables: the admin connection is always a second connection
 
 ### Firebird
 
-**Driver and client library:** `luasql.firebird` of OneLuaPro contains the client library of Firebird, linked statically; it always connects over the network, also to a server on the same computer. The suite was tested with a Firebird 5 server (SuperServer).
+**Driver and client library:** `luasql.firebird` uses the client library of Firebird. A build may link it statically into the driver, as the tested build does; then no `fbclient.dll` is needed. This client has no embedded engine, so a connection always goes over the network, also to a server on the same computer. The suite was tested with a Firebird 5 server (SuperServer).
 
 **Connection data:** as with Oracle, everything comes from environment variables; a missing one stops the run with its name.
 
@@ -233,7 +233,7 @@ A user of Firebird belongs to the server, not to a database: it exists for all d
 
 ### PostgreSQL
 
-**Driver and client library:** `luasql.postgres` uses libpq, the client library of PostgreSQL. The `luasql.postgres` of OneLuaPro contains libpq 18.7, linked statically, and needs no further DLL. A `luasql.postgres` linked against `libpq.dll` needs it and the DLLs it loads where the loader finds them, i.e. in the `PATH` or next to the driver module. The suite was tested with a PostgreSQL 18.7 server.
+**Driver and client library:** `luasql.postgres` uses libpq, the client library of PostgreSQL. In the tested build libpq 18.7 is linked statically into the driver, which then needs no further DLL. A `luasql.postgres` linked against `libpq.dll` needs it and the DLLs it loads where the loader finds them, i.e. in the `PATH` or next to the driver module. The suite was tested with a PostgreSQL 18.7 server.
 
 **Connection data:** as with Oracle, everything comes from environment variables; a missing one stops the run with its name.
 
@@ -300,7 +300,7 @@ The setting of `lc_messages` applies to new connections. A role of PostgreSQL be
 
 ### MariaDB
 
-**Driver and client library:** `luasql.mysql` uses MariaDB Connector/C, the client library of MariaDB. The `luasql.mysql` of OneLuaPro contains Connector/C 3.4.11, linked statically, and needs no further DLL. The suite was tested with a MariaDB 12.3.4 server; MySQL is not tested yet, and the queries of the backend use the Sequence engine of MariaDB (`seq_1_to_10`), which MySQL does not have.
+**Driver and client library:** `luasql.mysql` uses MariaDB Connector/C, the client library of MariaDB. In the tested build Connector/C 3.4.11 is linked statically into the driver, which then needs no further DLL. The suite was tested with a MariaDB 12.3.4 server; MySQL is not tested yet, and the queries of the backend use the Sequence engine of MariaDB (`seq_1_to_10`), which MySQL does not have.
 
 **Encryption:** the connections of the suite use TLS and verify the certificate of the server, the default of `luasql.mysql` and Connector/C 3.4; the backend passes no client flags. The local server of the tests offered TLS without any setup. A server without TLS, or one whose certificate the client cannot verify, refuses every connect of the suite. The line `encryption:` of the run header shows the status variables `Ssl_version` and `Ssl_cipher` of the test session, with the local server of the tests `TLSv1.3, TLS_AES_256_GCM_SHA384`; without TLS both are empty and the line says `none`.
 
@@ -410,7 +410,7 @@ Set them as shown for [PostgreSQL](#postgresql) and [MariaDB](#mariadb). The adm
 
 ### ADO
 
-**Driver and client library:** `luasql.ado` is written in Lua on luacom (OneLuaPro/luacom `ca4d26a` or later) and has on purpose no prepared statements and binds no parameters (decision of 25 November 2026; see the ADO topic of the manual, [`doc/ldoc/manual/10-ado.md`](../doc/ldoc/manual/10-ado.md)). It uses ADO, part of Windows, with the OLE DB provider for ODBC drivers (MSDASQL) and the ODBC driver of the DBMS. The suite was tested with ADO 10.0 of Windows 10 and the ODBC drivers of the [ODBC](#odbc) targets: psqlODBC (Unicode) against PostgreSQL 18.7 and MariaDB Connector/ODBC 3.2.10 against MariaDB 12.3.4. ADO exists on Windows only. luacom needs `luacom.config.abort_on_error = true`, its default, and a UTF-8 ANSI code page of the process, which `lua.exe` of OneLuaPro has through its manifest.
+**Driver and client library:** `luasql.ado` is written in Lua on luacom (OneLuaPro/luacom `ca4d26a` or later) and has on purpose no prepared statements and binds no parameters (decision of 25 November 2026; see the ADO topic of the manual, [`doc/ldoc/manual/10-ado.md`](../doc/ldoc/manual/10-ado.md)). It uses ADO, part of Windows, with the OLE DB provider for ODBC drivers (MSDASQL) and the ODBC driver of the DBMS. The suite was tested with ADO 10.0 of Windows 10 and the ODBC drivers of the [ODBC](#odbc) targets: psqlODBC (Unicode) against PostgreSQL 18.7 and MariaDB Connector/ODBC 3.2.10 against MariaDB 12.3.4. ADO exists on Windows only. luacom needs `luacom.config.abort_on_error = true`, its default, and a UTF-8 ANSI code page of the process, e.g. set by the manifest of the host program, as the tested `lua.exe` has it.
 
 **Targets:** one backend per target, chosen by its name on the command line: `ado_postgres` and `ado_mariadb`.
 
@@ -636,7 +636,7 @@ Every DBMS has its own SQL dialect, error codes, data types and ways to see what
 
 ### Oracle
 
-Tested with Oracle AI Database 26ai Free 23.26.3 on Windows 10, with the `luasql.oci8` of OneLuaPro, which creates its environment with `OCI_THREADED` (see [Preparing a Run](#preparing-a-run)).
+Tested with Oracle AI Database 26ai Free 23.26.3 on Windows 10, with the `luasql.oci8` of this fork, which creates its environment with `OCI_THREADED` (see [Preparing a Run](#preparing-a-run)).
 
 **Encryption** (line `encryption:` of the run header): over tcps `USERENV` gives the version and the cipher of TLS (`TLS 1.3, TLS_AES_256_GCM_SHA384`). Oracle gives `TLS_CIPHERSUITE` with a zero byte at the end (`DUMP` in SQL*Plus: `Len=23`); `luasql.oci8` passes the value on as Oracle gives it, and the backend cuts the byte in its query (`RTRIM(..., CHR(0))`) only to show the line. Otherwise the line names the adapters of Native Network Encryption from the banners of `v$session_connect_info` (`Native Network Encryption AES256, SHA256`), or `none` without them. The banners name the adapters that are loaded and show over tcps as well, so TLS is checked first; whether they are missing over tcp without Native Network Encryption could not be tried, because the server of the tests requires it (`REQUIRED`). The suite connects with an EZConnect string `host:port/service`, i.e. over tcp.
 
@@ -659,16 +659,16 @@ Tested with Oracle AI Database 26ai Free 23.26.3 on Windows 10, with the `luasql
 | `dataTypes`    | `rawEmpty`                                                   | Oracle stores an empty `RAW` as NULL                         |
 | `dataTypes`    | `long`, `longRaw`                                            | `LONG` and `LONG RAW` are not supported by `luasql.oci8` (deprecated types); use `CLOB` and `BLOB` |
 
-**Driver options** of `luasql.oci8`, an addition of the OneLuaPro driver that upstream LuaSQL does not have, set with `conn:setoption(name, value)` and read with `conn:getoption(name)`:
+**Driver options** of `luasql.oci8`, an addition of this fork that upstream LuaSQL does not have, set with `conn:setoption(name, value)` and read with `conn:getoption(name)`:
 
 | Option    | Possible values                 | Explanation                                                                                                                                                                                              |
 | --------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `numbers` | `"float"` (default), `"exact"` | How `NUMBER` columns are read. `"float"`: as a Lua float, converted by OCI. `"exact"`: integral values in the integer range as Lua integers, all others as correctly rounded floats. Affects cursors opened afterwards. The suite switches its connections to `"exact"`. |
 | `prefetch` | integer from 0 to 2147483647, default 100 | Rows the client library fetches ahead in one round trip (`OCI_ATTR_PREFETCH_ROWS`). Applies to queries executed afterwards, by `conn:execute` and by prepared statements; an open cursor keeps its value. 0 fetches every row in a round trip of its own; the OCI default is 1. OCI allocates the buffer for the full value at every query, so very large values cost memory and may fail with `ORA-01019`; useful values are 100 to a few thousand. If a row of a result fails, the rows of its block before it do not come. The suite leaves it at the default, except in scenarios `prefetch` and `connectionLoss`. |
 
-Besides the standard LuaSQL API, the suite uses prepared statements (`conn:prepare`, `stmt:execute`, `stmt:close`, also closed by the garbage collector and by to-be-closed variables) from pull request [#209](https://github.com/lunarmodules/luasql/pull/209) of LuaSQL, not yet merged upstream, and `stmt:reset()`, an addition of the OneLuaPro driver that drops all bindings of a statement. To-be-closed variables (`<close>`) for environments, connections and cursors are part of upstream LuaSQL.
+Besides the standard LuaSQL API, the suite uses prepared statements (`conn:prepare`, `stmt:execute`, `stmt:close`, also closed by the garbage collector and by to-be-closed variables) from upstream pull request [#209](https://github.com/lunarmodules/luasql/pull/209) of LuaSQL, extended in this fork, and `stmt:reset()`, an addition of this fork that drops all bindings of a statement. To-be-closed variables (`<close>`) for environments, connections and cursors are part of upstream LuaSQL.
 
-The OneLuaPro driver always uses AL32UTF8 (UTF-8) as client character set and as national character set, independent of `NLS_LANG`: `CHAR`, `VARCHAR2` and `CLOB` as well as `NCHAR`, `NVARCHAR2` and `NCLOB` arrive as UTF-8, whatever character sets the database has. The language and territory of `NLS_LANG` still apply, e.g. to error messages.
+The driver of this fork always uses AL32UTF8 (UTF-8) as client character set and as national character set, independent of `NLS_LANG`: `CHAR`, `VARCHAR2` and `CLOB` as well as `NCHAR`, `NVARCHAR2` and `NCLOB` arrive as UTF-8, whatever character sets the database has. The language and territory of `NLS_LANG` still apply, e.g. to error messages.
 
 **Behavior worth knowing**, checked but not reported as limit:
 
@@ -684,7 +684,7 @@ The OneLuaPro driver always uses AL32UTF8 (UTF-8) as client character set and as
 
 ### SQLite
 
-Tested with SQLite 3.53.4 and the `luasql.sqlite3` of OneLuaPro, on Linux and Windows. Tier smoke takes about 1.5 minutes on a local disk (1 minute of it is `soak`), tier nightly about 25 minutes.
+Tested with SQLite 3.53.4 and the `luasql.sqlite3` of this fork, on Linux and Windows. Tier smoke takes about 1.5 minutes on a local disk (1 minute of it is `soak`), tier nightly about 25 minutes.
 
 **What a connection holds:** SQLite has no server that could count the cursors or transactions of a session. What a connection holds is a lock on the database file: a cursor that has not been reset keeps a read lock, a transaction that has changed data the write lock. The admin connection, a second connection to the same file, serves as a probe: it tries `BEGIN EXCLUSIVE` (counter `locks`: 1 if the test connection holds any lock) and `BEGIN IMMEDIATE` (counter `open tx`: 1 if it holds the write lock) and ends them again at once. Both can only say 0 or 1, so they must be 0 before every phase; scenario `stmtLifecycle` also checks them with a statement still open (phase `closeRelease`), where the next execute or the close of the statement would hide a lock. The probe needs the rollback journal, the default of SQLite; in WAL mode readers take no lock it could see, so the preparation step sets `journal_mode = DELETE`. A query that reads no table, e.g. `SELECT 1`, holds no lock at all; the queries of the backend therefore read a table of numbers.
 
@@ -724,7 +724,7 @@ Tested with SQLite 3.53.4 and the `luasql.sqlite3` of OneLuaPro, on Linux and Wi
 
 ### PostgreSQL
 
-Tested with PostgreSQL 18.7 on Windows 10, server and client in the same VM (VMware Fusion on a MacBook Pro), and the `luasql.postgres` of OneLuaPro, which contains libpq 18.7. Tier smoke takes about 2 minutes, tier nightly about 1 hour, tier soak 4 hours (see [`doc/soak.md`](doc/soak.md) for the reference result). `luasql.postgres` has prepared statements since its bind API (task `bindapi-postgres`), and no driver options. The suite tests all scenarios but `prefetch` and `warnings`.
+Tested with PostgreSQL 18.7 on Windows 10, server and client in the same VM (VMware Fusion on a MacBook Pro), and the `luasql.postgres` of this fork, a build with libpq 18.7 linked statically. Tier smoke takes about 2 minutes, tier nightly about 1 hour, tier soak 4 hours (see [`doc/soak.md`](doc/soak.md) for the reference result). `luasql.postgres` has prepared statements since its bind API (task `bindapi-postgres`), and no driver options. The suite tests all scenarios but `prefetch` and `warnings`.
 
 **The whole result on the client:** `luasql.postgres` reads the whole result of a query at the execute (`PQexec`, `PQexecPrepared`). An error in any row of a result comes at the execute, not at a fetch; a cursor reads on after `conn:commit()`, `conn:rollback()` and `conn:setautocommit(true)` (`backend.cursorsSurviveEnd`) and after a lost connection: after a kill, an open cursor gives all its rows and ends normally (`backend.resultOnClient`, see [`doc/connectionLoss.md`](doc/connectionLoss.md)). The server keeps no cursor for it, and PostgreSQL has no temporary LOBs: the values of the LOB phases are text and `bytea` of the result.
 
@@ -762,7 +762,7 @@ Tested with PostgreSQL 18.7 on Windows 10, server and client in the same VM (VMw
 
 ### MariaDB
 
-Tested with MariaDB 12.3.4 on Windows and the `luasql.mysql` of OneLuaPro, which contains MariaDB Connector/C 3.4.11; MySQL is not tested yet. `luasql.mysql` has prepared statements with `?` by position (task `bindapi-mysql`) and no driver options, so the suite runs all scenarios except `prefetch` and `warnings`. With these scenarios tier smoke takes about 2 minutes and tier nightly about 1 hour 11 minutes, with the server on the same computer (21 November 2026); tier soak has not run with MariaDB yet.
+Tested with MariaDB 12.3.4 on Windows and the `luasql.mysql` of this fork, a build with MariaDB Connector/C 3.4.11 linked statically; MySQL is not tested yet. `luasql.mysql` has prepared statements with `?` by position (task `bindapi-mysql`) and no driver options, so the suite runs all scenarios except `prefetch` and `warnings`. With these scenarios tier smoke takes about 2 minutes and tier nightly about 1 hour 11 minutes, with the server on the same computer (21 November 2026); tier soak has not run with MariaDB yet.
 
 **Connections:** `luasql.mysql` takes host and port as arguments of their own, `env:connect(database, user, password, host, port)`; the backend gives them with `connectArgs`, which replaces the default arguments (source name, user, password) of every connect of the suite, also in lanes and for the connects that must fail (`failingConnects`, e.g. `change = { port = 1 }` for a port without listener). The connections use TLS (see [Preparing a Run](#preparing-a-run)), and Connector/C reads its option files at every connect.
 
@@ -799,7 +799,7 @@ Tested with MariaDB 12.3.4 on Windows and the `luasql.mysql` of OneLuaPro, which
 
 ### DuckDB
 
-Tested with DuckDB 1.5.6, linked statically into the `luasql.duckdb` of OneLuaPro, on Windows 10. Tier smoke takes about 5½ minutes, tier standard about 11½ minutes and tier nightly about 1¼ hours; about 4½ minutes of each are the warm-up of 23 to 30 seconds in each scenario with phases (`backend.processWarmup`, see below).
+Tested with DuckDB 1.5.6 on Windows 10, a static build of `luasql.duckdb`. Tier smoke takes about 5½ minutes, tier standard about 11½ minutes and tier nightly about 1¼ hours; about 4½ minutes of each are the warm-up of 23 to 30 seconds in each scenario with phases (`backend.processWarmup`, see below).
 
 **What a connection holds:** DuckDB has no server and shows neither the cursors nor the statements nor the transactions of a connection: `duckdb_prepared_statements()` lists only statements prepared with `PREPARE` on the own connection, and `duckdb_memory()` does not show the results of open cursors, which `luasql.duckdb` keeps outside the buffer pool of DuckDB. The only counter is `connections`: `duckdb_connection_count()` on the admin connection, the connections to the database of the file over all environments and lanes of the process, the admin connection included (2 with the test connection). It also counts the sessions in scenarios `connectionLifecycle`, `threads` and `soak`. A cursor or statement that is not freed shows in the memory of the process only.
 
@@ -843,7 +843,7 @@ Tested with DuckDB 1.5.6, linked statically into the `luasql.duckdb` of OneLuaPr
 
 ### Firebird
 
-Tested with Firebird 5.0.4 (SuperServer) on Windows 10 and the `luasql.firebird` of OneLuaPro, which contains the client of Firebird 6. Tier smoke takes about 2½ minutes, tier nightly about 2 hours, of it about 20 minutes for the 40 000 logons of `connectionLifecycle`. `luasql.firebird` has prepared statements since its bind API (task `bindapi-firebird`) and one driver option, `locktimeout` (task `locktimeout-firebird`). The suite tests all scenarios but `warnings`; of `prefetch` only `optionValues`, with `locktimeout`.
+Tested with Firebird 5.0.4 (SuperServer) on Windows 10 and the `luasql.firebird` of this fork, a build with the client of Firebird 6 linked statically. Tier smoke takes about 2½ minutes, tier nightly about 2 hours, of it about 20 minutes for the 40 000 logons of `connectionLifecycle`. `luasql.firebird` has prepared statements since its bind API (task `bindapi-firebird`) and one driver option, `locktimeout` (task `locktimeout-firebird`). The suite tests all scenarios but `warnings`; of `prefetch` only `optionValues`, with `locktimeout`.
 
 **Encryption** (line `encryption:` of the run header): `WIRE_ENCRYPTED` and `WIRE_CRYPT_PLUGIN` of the namespace `SYSTEM`, e.g. `wire encryption ChaCha64` with the defaults of Firebird 5 (`WireCrypt` `Required` on the server, `Enabled` on the client), the same with `isql` 5.0.4 and with the client of `luasql.firebird`; `none` if the attachment is not encrypted. An unencrypted attachment could not be tried, because the server of the tests requires encryption.
 
@@ -880,7 +880,7 @@ Tested with Firebird 5.0.4 (SuperServer) on Windows 10 and the `luasql.firebird`
 
 ### ODBC
 
-Tested with the targets `odbc_postgres` (PostgreSQL 18.7, psqlODBC Unicode) and `odbc_mariadb` (MariaDB 12.3.4, MariaDB Connector/ODBC 3.2.10) on Windows 10, through the Driver Manager of Windows and the `luasql.odbc` of OneLuaPro. `luasql.odbc` has prepared statements with `?` by position and typed parameters (`luasql.type`, task `bindapi-odbc`) and no driver options, so the suite runs all scenarios except `prefetch` and `warnings`, and `errorPaths` without `badColumnType` (see below). Tier smoke takes about 2½ minutes with `odbc_postgres` and about 1½ minutes with `odbc_mariadb`, tier nightly about 1½ hours and about ¾ hour (23 November 2026).
+Tested with the targets `odbc_postgres` (PostgreSQL 18.7, psqlODBC Unicode) and `odbc_mariadb` (MariaDB 12.3.4, MariaDB Connector/ODBC 3.2.10) on Windows 10, through the Driver Manager of Windows and the `luasql.odbc` of this fork. `luasql.odbc` has prepared statements with `?` by position and typed parameters (`luasql.type`, task `bindapi-odbc`) and no driver options, so the suite runs all scenarios except `prefetch` and `warnings`, and `errorPaths` without `badColumnType` (see below). Tier smoke takes about 2½ minutes with `odbc_postgres` and about 1½ minutes with `odbc_mariadb`, tier nightly about 1½ hours and about ¾ hour (23 November 2026).
 
 **Connections:** through `SQLConnect` with the DSN, user and password (see [Preparing a Run](#odbc)). Host, port and database belong to the DSN, so the connects that must fail are an unknown user and an unknown DSN; there is no `closedPort` and no `unknownDatabase`. The lanes of `threads` and `soak` connect through the same DSN.
 
