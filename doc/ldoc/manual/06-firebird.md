@@ -130,7 +130,7 @@ What follows from the conversion by the server:
   Between statements no transaction is open, so each statement sees what
   other connections have committed.
 - `conn:setautocommit(false)` starts working with one transaction of the
-  connection (`SNAPSHOT`, read and write, wait for locks). The first
+  connection (`SNAPSHOT`, read and write). The first
   statement starts it, `conn:commit()` and `conn:rollback()` end it.
 - While cursors of that transaction are open, `commit` and `rollback` only
   retain it: the changes are committed (or undone), the cursors stay
@@ -141,11 +141,12 @@ What follows from the conversion by the server:
   A transaction with open cursors ends with its last cursor, committed.
 - `conn:close()`, the garbage collector and a to-be-closed variable roll
   back the transaction of the connection.
-- **Locks are waited for without a limit**, in both modes: the driver has
-  no option for `NOWAIT` or a lock timeout. With `SNAPSHOT`, a
-  transaction that waited for a row lock cannot change or lock the row
-  once the holder has committed: it gets `update conflicts with concurrent
-  update` and must roll back; it goes on only if the holder rolls back.
+- **Locks are waited for without a limit** by default, in both modes; the
+  option `locktimeout` changes this (see Lock Timeout below). With
+  `SNAPSHOT`, a transaction that waited for a row lock cannot change or lock
+  the row once the holder has committed: it gets `update conflicts with
+  concurrent update` and must roll back; it goes on only if the holder rolls
+  back.
 - **A cursor left to the garbage collector keeps its transaction** until it
   is collected, and with autocommit on its changes (e.g. of
   `UPDATE ... RETURNING`) are committed only then. Close cursors, or read
@@ -165,6 +166,37 @@ What follows from the conversion by the server:
   5.0.4, client 6.0), a small query took about twice as long with autocommit
   on. Many statements in a row are faster with
   autocommit off and one commit at the end.
+
+### Lock Timeout
+
+The option `locktimeout` sets how long a statement waits for a row that
+another transaction has locked, in milliseconds: `-1`, the default, waits
+without a limit, `0` does not wait (`NOWAIT`), a value from 1 to 32767000
+waits so long. `conn:getoption("locktimeout")` returns the value as set.
+`SET TRANSACTION` by SQL is refused, so this option is the way to limit the
+wait.
+
+```lua
+conn:setoption("locktimeout", 5000)          -- wait up to 5 s
+print(conn:getoption("locktimeout"))         --> 5000
+conn:setoption("locktimeout", 0)             -- report a lock at once
+```
+
+- **Whole seconds:** Firebird counts the lock timeout in seconds, from 1 to
+  32767, so the driver rounds up: 1 to 999 ms wait one second, 1500 ms two
+  seconds. `getoption` returns the value as set, not rounded.
+- **From the next transaction:** the option is part of the parameters with
+  which the driver starts a transaction (TPB), so it applies to the next
+  transaction: with autocommit on from the next statement and the next
+  `conn:prepare`, with autocommit off after the next `conn:commit()` or
+  `conn:rollback()`. A transaction that a commit or rollback only retained,
+  because cursors of it are open, keeps its old value until its last cursor
+  ends.
+- **The same error as a conflict:** when the wait ends without the lock, or
+  at once with `0`, the statement returns `nil` and the message of Firebird,
+  with `SNAPSHOT` the same as for an update conflict (`deadlock`,
+  `update conflicts with concurrent update`, SQLSTATE 40001). A program
+  cannot tell a lock timeout from an update conflict by the message.
 
 ## Reading Rows
 
@@ -294,6 +326,8 @@ Beyond what the fork adds to all drivers (see the
 @{01-introduction.md|introduction}):
 
 - long values as temporary `BLOB`s;
+- `conn:setoption` and `conn:getoption` with the option `locktimeout` (see
+  Lock Timeout);
 - `luasql._CLIENTVERSION`, the version of the Firebird client library.
 
 ### Fixes
@@ -310,4 +344,8 @@ Among others, these faults of LuaSQL are fixed:
   read so far, or an empty string;
 - the user name and the password were copied into a buffer of 256 bytes
   without a check of their length;
-- a connect whose transaction did not start left the database attached.
+- a connect whose transaction did not start left the database attached;
+- `conn:escape` worked on a closed connection, and for lack of memory it
+  raised an error without `LuaSQL:`; now a closed connection raises
+  `LuaSQL: connection is closed`, and a lack of memory is a memory error of
+  Lua.

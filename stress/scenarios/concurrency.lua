@@ -34,6 +34,12 @@
 --                        about a second, no hang; the wait may be set
 --                        on B first (backend.concLockWaitSetup, e.g. a
 --                        busy timeout)
+--                        With backend.lockTimeoutOption (an option of
+--                        the driver in milliseconds, e.g. "locktimeout")
+--                        B sets it before its transaction starts, 0 for
+--                        lockNowait and 1000 for lockWaitTimeout, instead
+--                        of NOWAIT, WAIT or concLockWaitSetup; the lock
+--                        stays the SQL of the backend
 --                        Both are a limit without a call if the driver
 --                        waits for locks without a limit
 --                        (concurrencyLimits.noLockTimeout, Firebird):
@@ -327,21 +333,37 @@ local function readConsistencyCase(ctx)
    end
 end
 
--- A DBMS that locks the whole database instead of rows
--- (concurrencyLimits.databaseLock) does not let B lock another row. A
--- DBMS that ends the transaction of B at the conflict
--- (concurrencyLimits.conflictAborts) needs a rollback of B first.
+-- Sets the wait of conn for a lock through the option of the driver
+-- (backend.lockTimeoutOption, milliseconds) before its transaction
+-- starts. Returns true, or false if the backend has no such option.
+local function setLockTimeout(ctx, conn, milliseconds)
+   local option = ctx.backend.lockTimeoutOption
+   if option == nil then
+      return false
+   end
+   expect(conn.setoption ~= nil, "backend.lockTimeoutOption is "
+          .. option .. ", but the driver has no setoption")
+   check(conn:setoption(option, milliseconds), nil,
+         string.format("setoption %s %d", option, milliseconds))
+   return true
+end
+
 -- The reason if the driver has no NOWAIT and no lock timeout
 -- (concurrencyLimits.noLockTimeout), else nil.
 local function noLockTimeout(ctx)
    return (ctx.backend.concurrencyLimits or {}).noLockTimeout
 end
 
+-- A DBMS that locks the whole database instead of rows
+-- (concurrencyLimits.databaseLock) does not let B lock another row. A
+-- DBMS that ends the transaction of B at the conflict
+-- (concurrencyLimits.conflictAborts) needs a rollback of B first.
 local function lockNowaitCase(ctx)
    if noLockTimeout(ctx) then
       return "limit", noLockTimeout(ctx)
    end
    local a, b = openTracked(ctx), openTracked(ctx)
+   setLockTimeout(ctx, b, 0)
    check(a:setautocommit(false))
    check(b:setautocommit(false))
    lockRow(ctx, a, 1)
@@ -366,16 +388,20 @@ local function lockNowaitCase(ctx)
    end
 end
 
--- With backend.concLockWaitSetup (%d: milliseconds) B sets its wait
--- time first, e.g. a busy timeout; B must then wait about that long.
+-- With backend.lockTimeoutOption or backend.concLockWaitSetup (%d:
+-- milliseconds) B sets its wait time first, through the option of the
+-- driver or by SQL (e.g. a busy timeout); B must then wait about that
+-- long.
 local function lockWaitTimeoutCase(ctx)
    if noLockTimeout(ctx) then
       return "limit", noLockTimeout(ctx)
    end
    local a, b = openTracked(ctx), openTracked(ctx)
-   local setup = ctx.backend.concLockWaitSetup
-   if setup then
-      check(dbutil.exec(b, string.format(setup, lockWaitSeconds * 1000)))
+   local setup = setLockTimeout(ctx, b, lockWaitSeconds * 1000)
+   if not setup and ctx.backend.concLockWaitSetup then
+      check(dbutil.exec(b, string.format(ctx.backend.concLockWaitSetup,
+                                         lockWaitSeconds * 1000)))
+      setup = true
    end
    check(a:setautocommit(false))
    check(b:setautocommit(false))

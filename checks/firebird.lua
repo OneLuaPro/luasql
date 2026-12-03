@@ -419,6 +419,13 @@ local function escape_unicode()
    check("the server counts 4 characters", x ~= nil and x.n == 4,
          x and x.n)
    run(con, "DELETE FROM luasql_test WHERE id = 103")
+   check("a long string", con:escape(string.rep("a'", 50000))
+            == string.rep("a''", 50000))
+   local closed = connect()
+   assert(closed:close())
+   local raised, msg = pcall(closed.escape, closed, "x")
+   check("escape on a closed connection raises",
+         not raised and has(msg, "LuaSQL: connection is closed"), msg)
 end
 
 local function hex(s)
@@ -1289,6 +1296,138 @@ local function timing()
    con:close()
 end
 
+-- option locktimeout (B8): how long a statement of B waits for a row that
+-- A holds. On Windows os.clock() is the time since the start of the
+-- process, so it measures the wait.
+local function locktimeout()
+   local a = connect()
+   local b = connect()
+   pcall(run, a, "DROP TABLE luasql_lock")
+   run(a, "CREATE TABLE luasql_lock (id INTEGER PRIMARY KEY, v INTEGER)")
+   run(a, "INSERT INTO luasql_lock VALUES (1, 0)")
+   local update = "UPDATE luasql_lock SET v = v + 1 WHERE id = 1"
+
+   -- the values the option takes
+   check("a new connection has -1", b:getoption("locktimeout") == -1)
+   check("setoption returns true", b:setoption("locktimeout", 1500) == true)
+   check("getoption gives the value as set",
+         b:getoption("locktimeout") == 1500, b:getoption("locktimeout"))
+   check("1000.0 is taken", b:setoption("locktimeout", 1000.0) == true
+            and b:getoption("locktimeout") == 1000)
+   for _, v in ipairs{ 1.5, "1000", true, -2, 32767001 } do
+      local ok, msg = pcall(b.setoption, b, "locktimeout", v)
+      check(string.format("%s (%s) raises", tostring(v), type(v)),
+            not ok and has(msg, "LuaSQL: invalid value"), msg)
+   end
+   check("the largest value is taken",
+         b:setoption("locktimeout", 32767000) == true)
+   local ok, msg = pcall(b.setoption, b, "prefetch", 100)
+   check("setoption of an unknown option raises",
+         not ok and has(msg, "LuaSQL: unknown option"), msg)
+   ok, msg = pcall(b.getoption, b, "prefetch")
+   check("getoption of an unknown option raises",
+         not ok and has(msg, "LuaSQL: unknown option"), msg)
+   check("a raise keeps the value", b:getoption("locktimeout") == 32767000)
+
+   -- B tries to change the row; result, message and seconds waited
+   local function attempt()
+      local t0 = os.clock()
+      local r, e = b:execute(update)
+      return r, e, os.clock() - t0
+   end
+   local function waited(r, e, t)
+      return string.format("%s, %s, %.2f s", tostring(r), tostring(e), t)
+   end
+
+   -- A holds the row
+   assert(a:setautocommit(false))
+   run(a, update)
+   local message
+   for _, manual in ipairs{ false, true } do
+      local mode = manual and "manual mode" or "autocommit mode"
+      assert(b:setautocommit(not manual))
+      assert(b:setoption("locktimeout", 0))
+      local r, e, t = attempt()
+      check(mode .. ": 0 fails at once", r == nil and t < 0.5,
+            waited(r, e, t))
+      message = e
+      if manual then assert(b:rollback()) end
+      assert(b:setoption("locktimeout", 1500))
+      r, e, t = attempt()
+      check(mode .. ": 1500 fails after about 2 s",
+            r == nil and t >= 1.5 and t <= 3.5, waited(r, e, t))
+      if manual then assert(b:rollback()) end
+   end
+   check("the message is that of an update conflict",
+         has(message, "update conflicts with concurrent update"), message)
+   info("message: " .. tostring(message))
+
+   -- manual mode: the running transaction keeps its value
+   assert(b:setoption("locktimeout", 0))
+   run(b, "SELECT 1 FROM rdb$database")    -- starts the transaction
+   assert(b:setoption("locktimeout", 1500))
+   local r, e, t = attempt()
+   check("manual mode: the running transaction keeps 0",
+         r == nil and t < 0.5, waited(r, e, t))
+   assert(b:rollback())
+   r, e, t = attempt()
+   check("manual mode: the next transaction has 1500",
+         r == nil and t >= 1.5 and t <= 3.5, waited(r, e, t))
+   assert(b:rollback())
+   assert(b:setautocommit(true))
+   assert(a:rollback())
+
+   -- -1: B waits until A ends. A is a child process that holds the row
+   -- for 2 seconds and rolls back.
+   local index = -1
+   while arg[index - 1] do index = index - 1 end
+   local lua = arg[index]
+   local windows = package.config:sub(1, 1) == "\\"
+   local file = windows
+      and ((os.getenv("TEMP") or ".") .. "\\luasql_firebird_lock.lua")
+      or os.tmpname()
+   local f = assert(io.open(file, "w"))
+   f:write([[
+local luasql = require "luasql.firebird"
+local env = assert(luasql.firebird())
+local con = assert(env:connect(os.getenv("FIREBIRD_TEST_SOURCE"),
+   os.getenv("FIREBIRD_TEST_USER"), os.getenv("FIREBIRD_TEST_PASSWORD")))
+assert(con:setautocommit(false))
+assert(con:execute("UPDATE luasql_lock SET v = v + 1 WHERE id = 1"))
+io.stdout:write("locked\n")
+io.stdout:flush()
+local t0 = os.clock()
+while os.clock() - t0 < 2 do end
+assert(con:rollback())
+assert(con:close())
+assert(env:close())
+]])
+   f:close()
+   local command = string.format('"%s" "%s"', lua, file)
+   if windows then
+      -- cmd.exe takes off the outer quotes of a command with several
+      command = '"' .. command:gsub("/", "\\") .. '"'
+   end
+   local child = assert(io.popen(command, "r"))
+   local line = child:read("l")
+   check("the child process holds the row", line == "locked", line)
+   if line == "locked" then
+      assert(b:setoption("locktimeout", -1))
+      r, e, t = attempt()
+      check("-1 waits until the holder rolls back",
+            r == 1 and t >= 1.0 and t <= 10, waited(r, e, t))
+   end
+   child:read("a")
+   local closed, how, code = child:close()
+   os.remove(file)
+   check("the child process ends without an error", closed == true,
+         tostring(how) .. " " .. tostring(code))
+
+   check("a:close", a:close() == true)
+   check("b:close", b:close() == true)
+   run(ctx.con(), "DROP TABLE luasql_lock")
+end
+
 local scenarios = {
    { "connect_info",       connect_info },
    { "create_insert",      create_insert },
@@ -1312,6 +1451,7 @@ local scenarios = {
    { "long_values",        long_values },
    { "prepared",           prepared },
    { "timing",             timing },
+   { "locktimeout",        locktimeout },
    { "kill",               kill },
 }
 
@@ -1350,7 +1490,7 @@ if not args.keep and ctx.main then
    for _, t in ipairs{ "luasql_test", "luasql_types", "luasql_drop",
                        "luasql_array", "luasql_returning", "luasql_values",
                        "luasql_ddl", "luasql_exit", "luasql_bind",
-                       "luasql_long", "luasql_prep" } do
+                       "luasql_long", "luasql_prep", "luasql_lock" } do
       local exists = tonumber(rows(ctx.main, string.format(
          "SELECT COUNT(*) AS n FROM rdb$relations "
             .. "WHERE rdb$relation_name = '%s'", t:upper()))[1].n)

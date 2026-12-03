@@ -8,7 +8,8 @@
 -- as buffers or temporary LOBs that stay when a cursor is closed in the
 -- middle of a block, or as a value that reaches the wrong query.
 --
--- Cases, each runs once:
+-- Cases, each runs once (a driver without the option prefetch but with
+-- backend.integerOptions runs optionValues only):
 --   optionValues     for every integer option (backend.integerOptions,
 --                    else prefetch with the values of this file): the
 --                    value read is an integer; valid values can be set
@@ -368,8 +369,8 @@ end
 -- at the end, also after a failure.
 local function checkIntegerOption(conn, name, spec)
    local old = conn:getoption(name)
-   expect(math.type(old) == "integer" and old >= 0,
-          "value read is " .. tostring(old) .. ", not an integer >= 0")
+   expect(math.type(old) == "integer",
+          "value read is " .. tostring(old) .. ", not an integer")
    local ok, err = pcall(function()
       for _, valid in ipairs(spec.valid or {}) do
          setOption(conn, name, valid)
@@ -1171,17 +1172,20 @@ local function skipReason(ctx, entry)
    return nil
 end
 
--- Sets the value of the test connection back to the one at the start.
+-- Sets the value of the test connection back to the one at the start;
+-- nothing for a driver without the option.
 local function restorePrefetch(ctx)
-   setPrefetch(ctx.testConn, ctx.defaultPrefetch)
+   if ctx.defaultPrefetch ~= nil then
+      setPrefetch(ctx.testConn, ctx.defaultPrefetch)
+   end
 end
 
--- Runs all cases, prints failures, limits, skips and a summary.
--- Returns the number of failed cases and of limits.
-local function runCases(ctx)
+-- Runs the cases of list (default all), prints failures, limits, skips
+-- and a summary. Returns the number of failed cases and of limits.
+local function runCases(ctx, list)
    print("  cases:")
    local passed, limits, failed, skipped = 0, 0, 0, 0
-   for _, case in ipairs(caseList) do
+   for _, case in ipairs(list or caseList) do
       local prefix = string.format("    %-17s ", case.name)
       local reason = skipReason(ctx, case)
       if reason then
@@ -1263,6 +1267,31 @@ local phaseList = {
      needs = { "clobRowsLiteral" } },
 }
 
+-- A driver without the option prefetch but with other integer options
+-- (backend.integerOptions): the case optionValues only.
+local function runOptionsOnly(ctx)
+   report.print("  note: ", "driver has no option prefetch: optionValues"
+                .. " only", "note")
+   local list = {}
+   for _, case in ipairs(caseList) do
+      if case.name == "optionValues" then
+         list[1] = case
+      end
+   end
+   local optCtx = { backend = ctx.backend, testConn = ctx.testConn }
+   local ok, failed, limits = pcall(runCases, optCtx, list)
+   if not ok then
+      return nil, tostring(failed)
+   end
+   if failed > 0 then
+      return nil, plural(failed, "case") .. " failed"
+   end
+   if limits > 0 then
+      return true, plural(limits, "known limitation")
+   end
+   return true
+end
+
 -- ctx: tier, driver, backend, testConn, adminConn (may be nil)
 -- Returns true and optionally a note on known limitations, or nil and an
 -- error message.
@@ -1276,6 +1305,9 @@ function prefetch.run(ctx)
    -- An unknown option raises an error.
    local known, default = pcall(conn.getoption, conn, "prefetch")
    if not known or default == nil then
+      if backend.integerOptions then
+         return runOptionsOnly(ctx)
+      end
       report.print("  ", "skipped: driver has no option prefetch", "skip")
       return true
    end

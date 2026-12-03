@@ -197,6 +197,8 @@ typedef struct {
 	int				autocommit;		/* should each statement be committed */
 	int				stmts;			/* open statements (of the lock count) */
 	unsigned short	dialect;		/* the SQL dialect of the database */
+	int				locktimeout;	/* option locktimeout: ms to wait for a
+									   lock, 0 none, -1 without a limit */
 } conn_data;
 
 /*
@@ -277,10 +279,9 @@ typedef struct stmt_data {
 #define TEXT_PARAM_MAX 32767
 #define BLOB_SEGMENT 32768
 
-/* The parameters of every transaction: the defaults of Firebird
-   (SNAPSHOT, read and write, wait for locks without a limit) */
-static char isc_tpb[] = {	isc_tpb_version3,
-							isc_tpb_write		};
+/* The largest value of the option locktimeout in milliseconds: Firebird
+   takes a lock timeout of 1 to 32767 seconds */
+#define LOCKTIMEOUT_MAX 32767000
 
 /* How many fields to pre-alloc to the cursor */
 #define CURSOR_PREALLOC 10
@@ -380,8 +381,33 @@ static void tx_free(conn_data *conn, tx_data *tx)
 */
 static int tx_start(lua_State *L, conn_data *conn, tx_data **ptx)
 {
-	tx_data *tx = (tx_data *)malloc(sizeof(tx_data));
+	/* The parameters of the transaction: SNAPSHOT, read and write, and
+	   the wait for a lock after the option locktimeout: without a limit
+	   (-1), NOWAIT (0), or a lock timeout in whole seconds, rounded up;
+	   Firebird does not take NOWAIT and a lock timeout together */
+	char tpb[10];
+	unsigned short tpb_len = 0;
+	tx_data *tx;
 
+	tpb[tpb_len++] = isc_tpb_version3;
+	tpb[tpb_len++] = isc_tpb_write;
+	tpb[tpb_len++] = isc_tpb_concurrency;
+	if (conn->locktimeout == 0)
+		tpb[tpb_len++] = isc_tpb_nowait;
+	else {
+		tpb[tpb_len++] = isc_tpb_wait;
+		if (conn->locktimeout > 0) {
+			ISC_LONG seconds = (conn->locktimeout + 999) / 1000;
+			tpb[tpb_len++] = isc_tpb_lock_timeout;
+			tpb[tpb_len++] = 4;		/* the value in 4 bytes, little endian */
+			tpb[tpb_len++] = (char)(seconds & 0xff);
+			tpb[tpb_len++] = (char)((seconds >> 8) & 0xff);
+			tpb[tpb_len++] = (char)((seconds >> 16) & 0xff);
+			tpb[tpb_len++] = (char)((seconds >> 24) & 0xff);
+		}
+	}
+
+	tx = (tx_data *)malloc(sizeof(tx_data));
 	if (tx == NULL)
 		return luasql_faildirect(L, "out of memory");
 	tx->handle = 0;
@@ -389,7 +415,7 @@ static int tx_start(lua_State *L, conn_data *conn, tx_data **ptx)
 	tx->idle_end = 0;
 
 	isc_start_transaction(conn->env->status_vector, &tx->handle, 1,
-						&conn->db, (unsigned short)sizeof(isc_tpb), isc_tpb);
+						&conn->db, tpb_len, tpb);
 	if ( CHECK_DB_ERROR(conn->env->status_vector) ) {
 		free(tx);
 		return return_db_error(L, conn->env->status_vector);
@@ -2073,34 +2099,109 @@ text. Parameters need no escaping and are the better way.
 @function escape
 @tparam string s the string
 @treturn string the escaped string
+@raise if the connection is closed
 @usage conn:execute("INSERT INTO t VALUES ('" .. conn:escape("O'Brien") .. "')")
 */
 /*
 ** Escapes a given string so that it can't break out of it's delimiting quotes
 */
 static int conn_escape(lua_State *L) {
-	size_t len;
-	const char *from = luaL_checklstring (L, 2, &len);
-	char *res = malloc(len*sizeof(char)*2+1);
-	char *to = res;
+	const char *from;
+	luaL_Buffer b;
 
-	if(res) {
-		while(*from != '\0') {
-			*(to++) = *from;
-			if(*from == '\'')
-				*(to++) = *from;
-
-			from++;
-		}
-		*to = '\0';
-
-		lua_pushstring(L, res);
-		free(res);
-		return 1;
+	getconnection(L, 1);
+	from = luaL_checkstring (L, 2);
+	/* a lack of memory is a memory error of Lua */
+	luaL_buffinit(L, &b);
+	while(*from != '\0') {
+		luaL_addchar(&b, *from);
+		if(*from == '\'')
+			luaL_addchar(&b, *from);
+		from++;
 	}
+	luaL_pushresult(&b);
+	return 1;
+}
 
-	luaL_error(L, "could not allocate escaped string");
-	return 0;
+/*** @type connection */
+/***
+Sets an option of the connection.
+
+The only option is `locktimeout`: how long a statement waits for a row that
+another transaction has locked, in milliseconds. `-1`, the default, waits
+without a limit, `0` does not wait (`NOWAIT`), a value from 1 to 32767000
+waits so long. Firebird counts the lock timeout in whole seconds, so the
+driver rounds up: 1 to 999 ms wait one second, 1500 ms two seconds.
+
+The option is part of the parameters of a transaction (TPB), so it applies
+from the next transaction the driver starts: with autocommit on from the
+next statement (and the next `conn:prepare`), with autocommit off after the
+next @{connection:commit} or @{connection:rollback}. A transaction that a
+commit or rollback only retained, because cursors of it are open, keeps its
+old value until its last cursor ends.
+
+When the wait ends without the lock, or at once with `0`, the statement
+returns `nil` and the message of Firebird, with `SNAPSHOT` the same as for
+an update conflict: `update conflicts with concurrent update`.
+
+@function setoption
+@tparam string name the name of the option, `"locktimeout"`
+@tparam integer value the value; a float with an integral value is taken
+@treturn boolean `true`
+@raise if the connection is closed, for an unknown option, or for a value
+that is not an integer from -1 to 32767000
+@usage
+conn:setoption("locktimeout", 5000)   -- wait up to 5 seconds
+conn:setoption("locktimeout", 0)      -- report a lock at once
+*/
+/*
+** Sets an option; raises an error for an unknown option or an invalid
+** value.
+*/
+static int conn_setoption (lua_State *L) {
+	conn_data *conn = getconnection(L,1);
+	const char *name = luaL_checkstring(L, 2);
+	lua_Number n;
+
+	if (strcmp(name, "locktimeout") != 0)
+		return luaL_error(L, LUASQL_PREFIX "unknown option '%s'", name);
+	/* an integer, or a float with an integral value (5000.0), as the
+	   options of the other drivers; no numeric strings */
+	n = lua_tonumber(L, 3);
+	if (lua_type(L, 3) != LUA_TNUMBER || !(n >= -1 && n <= LOCKTIMEOUT_MAX)
+	    || n != (lua_Number)(int)n)
+		return luaL_error(L, LUASQL_PREFIX "invalid value for option "
+			"'locktimeout', expected an integer from -1 to %d",
+			LOCKTIMEOUT_MAX);
+	conn->locktimeout = (int)n;
+	lua_pushboolean(L, 1);
+	return 1;
+}
+
+/*** @type connection */
+/***
+Returns the value of an option of the connection.
+
+For `locktimeout` this is the value as set by @{connection:setoption}, not
+rounded, or -1 on a new connection: the value for the next transaction. A
+running transaction may still have the value set before.
+
+@function getoption
+@tparam string name the name of the option, `"locktimeout"`
+@treturn integer the value
+@raise if the connection is closed, or for an unknown option
+*/
+/*
+** Returns the value of an option; raises an error for an unknown option.
+*/
+static int conn_getoption (lua_State *L) {
+	conn_data *conn = getconnection(L,1);
+	const char *name = luaL_checkstring(L, 2);
+
+	if (strcmp(name, "locktimeout") != 0)
+		return luaL_error(L, LUASQL_PREFIX "unknown option '%s'", name);
+	lua_pushinteger(L, conn->locktimeout);
+	return 1;
 }
 
 /*
@@ -2637,6 +2738,7 @@ static int env_connect (lua_State *L) {
 	conn.autocommit = 1;
 	conn.stmts = 0;
 	conn.dialect = SQL_DIALECT_CURRENT;
+	conn.locktimeout = -1;
 
 	/* the dpb has 256 bytes: 1 byte version, 2 + user name, 2 + password,
 	   2 + character set, 2 for the flag; a length byte holds 255 at most */
@@ -2790,6 +2892,8 @@ static void create_metatables (lua_State *L) {
 		{"rollback", conn_rollback},
 		{"setautocommit", conn_setautocommit},
 		{"escape", conn_escape},
+		{"setoption", conn_setoption},
+		{"getoption", conn_getoption},
 		{NULL, NULL},
 	};
 	struct luaL_Reg cursor_methods[] = {

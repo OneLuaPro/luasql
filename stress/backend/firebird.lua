@@ -30,7 +30,12 @@
 -- cursor of a query. With autocommit off one SNAPSHOT transaction from
 -- the first statement to commit or rollback; while cursors of it are
 -- open these only retain it, and the cursors read on. Locks wait
--- without a limit.
+-- without a limit, unless the option locktimeout (milliseconds, 0 for
+-- NOWAIT, rounded up to whole seconds) is set; it applies from the
+-- next transaction. NOWAIT and a lock timeout give the message of an
+-- update conflict (SQLSTATE 40001), as with SNAPSHOT a wait that ends
+-- after the holder's commit; only the time tells them apart (checked
+-- with isql on 2026-12-03).
 --
 -- No DROP TABLE IF EXISTS in Firebird 5; the drops look into
 -- RDB$RELATIONS first. Statements that must give a row are queries or
@@ -493,9 +498,11 @@ return {
    },
    -- Used by the concurrency scenario: a table with concRows rows (%d
    -- in concFill), the lock of row %d, values %d + 1 .. %d + second %d,
-   -- and the same with ?. luasql.firebird waits for a lock without a
-   -- limit (the default of Firebird), so the cases with NOWAIT and a
-   -- lock timeout are limits (decided by luasql-devel-api, 2026-11-15).
+   -- and the same with ?. The lock of row %d is the same in lockNowait
+   -- and lockWaitTimeout (concLockWait ignores the seconds): B sets the
+   -- option locktimeout before its transaction starts, 0 or 1000 ms
+   -- (lockTimeoutOption). Both end with the message of an update
+   -- conflict; lockWaitTimeout tells them apart by the time.
    concTableCreate = "CREATE TABLE luastress_conc (id INTEGER PRIMARY KEY,"
       .. " v VARCHAR(20))",
    concTableDrop = dropTable("luastress_conc"),
@@ -506,17 +513,25 @@ return {
    concCount = "SELECT COUNT(*) FROM luastress_conc",
    concDeleteAll = "DELETE FROM luastress_conc",
    concLockNowait = "SELECT id FROM luastress_conc WHERE id = %d WITH LOCK",
-   concurrencyLimits = {
-      noLockTimeout = "luasql.firebird waits for locks without a limit"
-         .. " (default of Firebird); NOWAIT and a lock timeout need an"
-         .. " option (topic 12)",
+   concLockWait = "SELECT id FROM luastress_conc WHERE id = %d WITH LOCK",
+   lockTimeoutOption = "locktimeout",
+   lockBusyError = "update conflicts with concurrent update",
+   lockTimeoutError = "update conflicts with concurrent update",
+   -- Integer options of luasql.firebird (prefetch, optionValues): -1
+   -- waits without a limit, 0 does not wait; 1 and 1500 must be read
+   -- back as set, not rounded to whole seconds.
+   integerOptions = {
+      locktimeout = { valid = { -1, 0, 1, 1500, 32767000 },
+                      invalid = { 1.5, -2, 32767001, "1000", true,
+                                  0 / 0, math.huge } },
    },
    offsetQuery = "SELECT %d + r.n" .. rowsUpTo("%d"),
    offsetBindQuery = "SELECT CAST(? AS BIGINT) + r.n" .. rowsUpTo(intParam),
    -- Used by the threads scenario: a table with rows 1 and 2 (v = 0);
    -- set v of a row (first %d the value, second one the id); raise v of
    -- row %d by one; lock row %d (the second %d, a wait time, is not
-   -- used: the lock waits without a limit); v of row %d. A deadlock
+   -- used: the lanes do not set locktimeout, so the lock waits without
+   -- a limit); v of row %d. A deadlock
    -- gives deadlockError to one of the two; with SNAPSHOT a waiting
    -- transaction gets an update conflict once the holder commits
    -- (threadsLimits). The block runs %d seconds on the server (Firebird
