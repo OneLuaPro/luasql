@@ -1,0 +1,52 @@
+LuaSQL authors
+==============
+
+This list is taken from the commit history of github.com/lunarmodules/luasql
+and of this fork; each person is listed in the group of their first commit.
+Please report errors and omissions.
+
+
+Kepler Project (2003-2010)
+--------------------------
+
+Tomás Guisasola, 2003-2026, maintainer
+André Carregal, 2004-2009
+Danilo Tuler, 2004-2006
+Scott Morgan, 2008-2020
+Fabio Mascarenhas, 2005-2009
+Eduardo Quintão, 2003-2004
+
+Further: Jason Santos.
+
+
+Contributors on GitHub (2011-2021)
+----------------------------------
+
+Hisham Muhammad, 2014-2017
+Eric Chiesse, 2013-2016
+
+Further: Abid Esmail, Andreas Biørn-Hansen, Bob Calco, David.Gao,
+Dmitry Marakasov, Gnarz, Ignacio Burgueño, IR4T4, jk77, Juan José Pereira,
+kcousins, laigor, Luca Lindhorst, Mauro, ousnius, Peter Melnichenko,
+Rafis Ganeyev, Remy Marquis, Sean Pringle, Stanislav Klinov, Tim Niemueller,
+TsT, watercoldyi, Wolfgang Oertl.
+
+
+Lunar Modules (2022-2026)
+-------------------------
+
+Chaitanya Deshmukh, 2024
+Damin Risho, 2025-2026, prepared statements, pull request #209
+Leandro Vital, 2026
+Marko Lindqvist, 2022-2026
+Geraldo Luiz, 2024-2026
+S. Spivey, 2023-2025
+
+Further: Andreas Deininger, Andreas Kempf, Bilal2453, Daniel McCarney,
+huangqinjin, luau-project, Matěj Cepl, Mihai Craiu, Thijs Schreijer.
+
+
+This fork (2026): The OneLuaPro project authors
+-----------------------------------------------
+
+Kritzel Kratzel, 2026

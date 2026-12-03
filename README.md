@@ -1,6 +1,6 @@
 # LuaSQL (fork of lunarmodules/luasql)
 
-This repository is a fork of [LuaSQL](https://github.com/lunarmodules/luasql) by the Lunar Modules project. It follows upstream closely and is merged with it regularly; the plain `README` next to this file is the one of upstream and stays unchanged. This file gives an overview of the fork; the details are in its manual (see [Documentation](#documentation)).
+This repository is a fork of [LuaSQL](https://github.com/lunarmodules/luasql) by the Lunar Modules project. It follows upstream closely and is merged with it regularly; the plain `README` next to this file is the one of upstream and stays unchanged. Most of the work on the fork was done with the help of an AI coding assistant (Claude, by Anthropic): a human reviewed, built and tested every change, and the commits name the assistant in their trailers.
 
 LuaSQL is a simple interface from Lua to a DBMS (Database Management System). It enables a Lua program to:
 
@@ -8,13 +8,7 @@ LuaSQL is a simple interface from Lua to a DBMS (Database Management System). It
 - execute arbitrary SQL statements;
 - retrieve results in a row-by-row cursor fashion.
 
-The [upstream documentation](https://lunarmodules.github.io/luasql/) describes the common API.
-
-The fork reworks all these drivers. Following upstream pull request [#209](https://github.com/lunarmodules/luasql/pull/209), it adds prepared statements (`conn:prepare`) with typed parameters to every driver except ADO, which on purpose binds no parameters. It also adds a `CMakeLists.txt` for Windows, with the paths of the client libraries as CMake cache variables.
-
-Each driver uses the client library of its DBMS correctly and covers it well, but does not try to improve it: where the DBMS or its client library behaves unexpectedly, the documentation says so instead of the driver hiding it.
-
-LuaSQL is also shipped with the [OneLuaPro](https://github.com/OneLuaPro) distribution for Windows.
+The [upstream documentation](https://lunarmodules.github.io/luasql/) describes the common API. The fork reworks all these drivers: following upstream pull request [#209](https://github.com/lunarmodules/luasql/pull/209), it adds prepared statements (`conn:prepare`) with typed parameters to every driver except ADO, which on purpose binds no parameters. Each driver uses the client library of its DBMS correctly and covers it well, but does not try to improve it: where the DBMS or its client library behaves unexpectedly, the documentation says so instead of the driver hiding it. The fork also adds a `CMakeLists.txt` for Windows, with the paths of the client libraries as CMake cache variables, and is shipped with the [OneLuaPro](https://github.com/OneLuaPro) distribution for Windows. This file gives an overview of the fork; the details are in its manual (see [Documentation](#documentation)).
 
 
 ## Differences from lunarmodules/luasql
@@ -47,8 +41,4 @@ The HTML pages under `doc/us/` and its translations are the documentation of ups
 
 ## License
 
-LuaSQL is free software and uses the same license as Lua 5.1 (MIT): Copyright © 2003-2026 The Kepler Project; see [`doc/us/license.html`](doc/us/license.html).
-
-<!-- FIXME: the license of the additions of the fork is still to be
-     clarified (parts from several sources); to be completed at the end
-     of the project. -->
+LuaSQL is free software under the MIT license, see [`LICENSE`](LICENSE); its authors are listed in [`AUTHORS`](AUTHORS). The license text of upstream is in [`doc/us/license.html`](doc/us/license.html).
