@@ -450,7 +450,18 @@ return {
    txRollbackToSavepoint = "ROLLBACK TO SAVEPOINT luastress",
    txDdl = "CREATE TABLE luastress_txddl (x integer)",
    txDdlUndo = "DROP TABLE IF EXISTS luastress_txddl",
+   -- No txBegin: B9 rules 2 and 5 do not apply to luasql.odbc (decision
+   -- of b9-stress, 3 December 2026); ODBC leaves transaction control by
+   -- SQL undefined, and the Driver Manager calls no SQLEndTran in
+   -- autocommit mode. Observed (probes b9probe.lua and b9probe2.lua,
+   -- 3 December 2026): psqlODBC commits a transaction begun by BEGIN at
+   -- the next statement (SQLPrepare and SQLExecute), so rollback() after
+   -- BEGIN and an insert undoes nothing; through ADO (SQLExecDirect) the
+   -- same psqlODBC keeps it open.
    transactionLimits = {
+      sqlTxControl = "ODBC leaves transaction control by SQL undefined;"
+         .. " luasql.odbc does not manage a transaction begun by SQL in"
+         .. " autocommit mode: begin one with setautocommit(false)",
       enableAutocommit = "setautocommit(true) rolls back an open"
          .. " transaction (luasql.odbc, as the other drivers of LuaSQL)",
       savepoint = {

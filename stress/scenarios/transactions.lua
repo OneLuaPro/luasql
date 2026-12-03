@@ -1,8 +1,9 @@
 -- scenarios/transactions.lua
 -- Checks autocommit, commit and rollback: what another session sees,
--- what an error or DDL does to an open transaction, row counts of DML
--- and what happens to an open transaction when its connection is
--- closed. Then runs transaction loops as leak phases.
+-- what an error or DDL does to an open transaction, a transaction begun
+-- by SQL in autocommit mode, row counts of DML and what happens to an
+-- open transaction when its connection is closed. Then runs transaction
+-- loops as leak phases.
 --
 -- Cases, each runs once:
 --   autocommitVisible    autocommit on: a row is visible to another
@@ -11,6 +12,17 @@
 --   manualCommit         visible after commit()
 --   manualRollback       gone after rollback()
 --   enableAutocommit     setautocommit(true) with an open transaction
+--   autocommitNoTx       autocommit on, no transaction: commit() and
+--                        rollback() return true (B9 rule 1)
+--   sqlBeginCommit       autocommit on, a transaction begun by SQL
+--                        (backend.txBegin): commit() commits it
+--   sqlBeginRollback     and rollback() rolls it back (B9 rule 2)
+--   sqlBeginTakeover     setautocommit(false) takes it over, the next
+--                        commit() commits it (B9 rule 5)
+--   sqlBeginAborted      an aborted one is taken over as aborted: the
+--                        next commit() gives false and a message; only
+--                        where an error aborts the transaction
+--                        (backend.transactionLimits.errorAborts)
 --   preparedFollowsMode  a prepared statement follows the autocommit
 --                        mode at execute time, not at prepare time
 --   errorKeepsWork       a failed statement undoes only itself; a limit
@@ -27,9 +39,7 @@
 --                        commit() and rollback()
 --   rowCounts            row counts of INSERT, UPDATE, DELETE, also 0,
 --                        through conn:execute and prepared statements
---   rowCountType         row counts are integers; floats with an
---                        integral value are a limit if the backend says
---                        so (backend.rowCountFloat); from conn:execute
+--   rowCountType         row counts are integers, from conn:execute
 --                        and from a prepared statement
 --   plsqlAutocommit      a PL/SQL block with DML is committed
 --   closeOpen            conn:close() with an open transaction rolls it
@@ -41,7 +51,12 @@
 -- skipped without one. closeOpen, gcOpen and closeVariable open a
 -- connection of their own. Behavior of the DBMS or the driver that
 -- differs from what a user would expect counts as a known limitation
--- with its reason (backend.transactionLimits).
+-- with its reason (backend.transactionLimits). The cases of a
+-- transaction begun by SQL are skipped without backend.txBegin, except
+-- sqlBeginCommit, sqlBeginRollback and sqlBeginTakeover where the
+-- driver leaves transaction control by SQL undefined
+-- (transactionLimits.sqlTxControl, ODBC and ADO): a limit without a
+-- call.
 --
 -- Phases:
 --   insertCommit    insert, commit
@@ -117,18 +132,6 @@ end
 
 local function rollback(conn)
    local ok, err = conn:rollback()
-   check(ok, err, "rollback")
-end
-
--- rollback() to make sure no transaction is open: in autocommit mode
--- some drivers report that there is none (false and a message that
--- matches backend.noTransactionError), which is fine here.
-local function rollbackIfOpen(ctx, conn)
-   local ok, err = conn:rollback()
-   local pattern = ctx.backend.noTransactionError
-   if ok or (ok == false and pattern and tostring(err):find(pattern)) then
-      return
-   end
    check(ok, err, "rollback")
 end
 
@@ -227,6 +230,97 @@ local function enableAutocommit(ctx)
    end
 end
 
+-- Inserts row id a second time, which must fail.
+local function insertDuplicate(ctx, id)
+   local result = ctx.testConn:execute(
+      string.format(ctx.backend.txInsertLiteral, id))
+   expect(result == nil, "duplicate key not rejected")
+end
+
+-- Expects true from commit(), rollback() or setautocommit().
+local function expectTrue(what, ok, err)
+   expect(ok == true, string.format("%s: expected true, got %s (%s)",
+                                    what, tostring(ok), tostring(err)))
+end
+
+-- B9 rule 1: without a transaction commit() and rollback() in
+-- autocommit mode return true.
+local function autocommitNoTx(ctx)
+   expectTrue("commit without a transaction", ctx.testConn:commit())
+   expectTrue("rollback without a transaction", ctx.testConn:rollback())
+end
+
+-- The reason why a transaction begun by SQL is not checked: the driver
+-- leaves transaction control by SQL undefined
+-- (transactionLimits.sqlTxControl), else nil.
+local function sqlTxControl(ctx)
+   return (ctx.backend.transactionLimits or {}).sqlTxControl
+end
+
+-- Begins a transaction by SQL (backend.txBegin) in autocommit mode and
+-- inserts row id in it.
+local function beginBySql(ctx, id)
+   exec(ctx.testConn, ctx.backend.txBegin, "begin by SQL")
+   insertRow(ctx, ctx.testConn, id)
+end
+
+-- B9 rule 2: commit() commits a transaction begun by SQL.
+local function sqlBeginCommit(ctx)
+   if sqlTxControl(ctx) then
+      return "limit", sqlTxControl(ctx)
+   end
+   beginBySql(ctx, 1)
+   expect(countOther(ctx, 1) == 0,
+          "row visible to another session before commit")
+   commit(ctx.testConn)
+   expect(countOther(ctx, 1) == 1,
+          "row not visible to another session after commit")
+end
+
+-- B9 rule 2: rollback() rolls back a transaction begun by SQL.
+local function sqlBeginRollback(ctx)
+   if sqlTxControl(ctx) then
+      return "limit", sqlTxControl(ctx)
+   end
+   beginBySql(ctx, 1)
+   rollback(ctx.testConn)
+   expect(countOwn(ctx, 1) == 0, "row still there after rollback")
+   if ctx.adminConn then
+      expect(countOther(ctx, 1) == 0,
+             "row visible to another session after rollback")
+   end
+end
+
+-- B9 rule 5: setautocommit(false) takes over a transaction begun by SQL
+-- and begins no new one; the next commit() commits it.
+local function sqlBeginTakeover(ctx)
+   if sqlTxControl(ctx) then
+      return "limit", sqlTxControl(ctx)
+   end
+   beginBySql(ctx, 1)
+   setAutocommit(ctx.testConn, false)
+   expect(countOwn(ctx, 1) == 1, "row lost at setautocommit(false)")
+   expect(countOther(ctx, 1) == 0,
+          "row visible to another session after setautocommit(false)")
+   commit(ctx.testConn)
+   expect(countOther(ctx, 1) == 1,
+          "row not visible to another session after commit")
+end
+
+-- B9 rule 5 with an aborted transaction: taken over as aborted, the
+-- next commit() gives false and a message (B1a).
+local function sqlBeginAborted(ctx)
+   beginBySql(ctx, 1)
+   insertDuplicate(ctx, 1)
+   setAutocommit(ctx.testConn, false)
+   local ok, err = ctx.testConn:commit()
+   expect(ok == false and type(err) == "string",
+          "commit of the aborted transaction: expected false and a"
+             .. " message, got " .. tostring(ok))
+   expect(countOwn(ctx, 1) == 0,
+          "row of the aborted transaction was committed")
+end
+
 local function preparedFollowsMode(ctx)
    local conn = ctx.testConn
    -- Prepared while autocommit is on.
@@ -246,13 +340,6 @@ local function preparedFollowsMode(ctx)
    if not ok then
       error(err, 0)
    end
-end
-
--- Inserts row id a second time, which must fail.
-local function insertDuplicate(ctx, id)
-   local result = ctx.testConn:execute(
-      string.format(ctx.backend.txInsertLiteral, id))
-   expect(result == nil, "duplicate key not rejected")
 end
 
 -- A DBMS that aborts the whole transaction at an error
@@ -395,18 +482,9 @@ local function rowCountType(ctx)
       end
       counts[2] = fromStatement
    end
-   local floats = false
    for _, value in ipairs(counts) do
-      if math.type(value) == "float" and ctx.backend.rowCountFloat
-         and math.tointeger(value) then
-         floats = true
-      else
-         expect(math.type(value) == "integer", "row count is a "
-                   .. (math.type(value) or type(value)))
-      end
-   end
-   if floats then
-      return "limit", ctx.backend.rowCountFloat
+      expect(math.type(value) == "integer", "row count is a "
+                .. (math.type(value) or type(value)))
    end
 end
 
@@ -479,6 +557,15 @@ local caseList = {
    { name = "manualCommit", run = manualCommit, needsAdmin = true },
    { name = "manualRollback", run = manualRollback },
    { name = "enableAutocommit", run = enableAutocommit },
+   { name = "autocommitNoTx", run = autocommitNoTx },
+   { name = "sqlBeginCommit", run = sqlBeginCommit, needsAdmin = true,
+     needsTxBegin = true },
+   { name = "sqlBeginRollback", run = sqlBeginRollback,
+     needsTxBegin = true },
+   { name = "sqlBeginTakeover", run = sqlBeginTakeover, needsAdmin = true,
+     needsTxBegin = true },
+   { name = "sqlBeginAborted", run = sqlBeginAborted,
+     needs = { "txBegin" }, needsErrorAborts = true },
    { name = "preparedFollowsMode", run = preparedFollowsMode,
      needsAdmin = true, usesBindApi = true },
    { name = "errorKeepsWork", run = errorKeepsWork },
@@ -514,14 +601,28 @@ local function skipReason(ctx, case)
          return "backend has no " .. key
       end
    end
+   -- Without txBegin a limit if the backend gives the reason.
+   if case.needsTxBegin and not ctx.backend.txBegin
+      and not sqlTxControl(ctx) then
+      return "backend has no txBegin"
+   end
+   if case.needsErrorAborts
+      and not (ctx.backend.transactionLimits or {}).errorAborts then
+      return "the DBMS does not abort a transaction on error"
+   end
    return nil
 end
 
--- No open transaction, autocommit on, empty table. Raises an error on
--- failure.
+-- No open transaction, autocommit on, empty table. Where the backend
+-- has txBegin, ROLLBACK by SQL ends a transaction begun by SQL that a
+-- driver left open; its result is ignored, as there may be none.
+-- Raises an error on failure.
 local function resetState(ctx)
-   rollbackIfOpen(ctx, ctx.testConn)
+   rollback(ctx.testConn)
    setAutocommit(ctx.testConn, true)
+   if ctx.backend.txBegin then
+      ctx.testConn:execute("ROLLBACK")
+   end
    exec(ctx.testConn, ctx.backend.txDeleteAll, "clear table")
 end
 

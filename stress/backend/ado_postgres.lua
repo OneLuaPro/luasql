@@ -309,7 +309,18 @@ return {
    txRollbackToSavepoint = "ROLLBACK TO SAVEPOINT luastress",
    txDdl = "CREATE TABLE luastress_txddl (x integer)",
    txDdlUndo = "DROP TABLE IF EXISTS luastress_txddl",
+   -- No txBegin: B9 rules 2 and 5 do not apply to luasql.ado (decision
+   -- of b9-stress, 3 December 2026); it goes through MSDASQL, where
+   -- transaction control by SQL is undefined as in ODBC. Observed
+   -- (probes b9probe.lua and b9probe2.lua, 3 December 2026): commit()
+   -- and rollback() in autocommit mode call nothing, the transaction
+   -- begun by BEGIN stays open; setautocommit(false) (BeginTrans,
+   -- SQL_AUTOCOMMIT_OFF through MSDASQL) makes psqlODBC commit it.
    transactionLimits = {
+      sqlTxControl = "ADO goes through MSDASQL, where transaction control"
+         .. " by SQL is undefined as in ODBC; luasql.ado does not manage a"
+         .. " transaction begun by SQL in autocommit mode: begin one with"
+         .. " setautocommit(false)",
       enableAutocommit = "setautocommit(true) rolls back an open"
          .. " transaction (luasql.ado, as the other drivers of LuaSQL)",
    },

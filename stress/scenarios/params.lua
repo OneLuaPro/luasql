@@ -845,10 +845,7 @@ local function connDmlStep(ctx, i)
       return
    end
    check(result, err, "conn:execute")
-   -- A float with an integral value only where the backend says so
-   -- (transactions reports it as a limit in rowCountType).
-   expect(math.type(result) == "integer"
-          or (backend.rowCountFloat and math.tointeger(result) ~= nil),
+   expect(math.type(result) == "integer",
           "conn:execute: expected a number of rows, got " .. describe(result))
 end
 

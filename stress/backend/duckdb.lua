@@ -309,6 +309,8 @@ return {
    txTableDrop = "DROP TABLE IF EXISTS luastress_tx",
    txInsert = "INSERT INTO luastress_tx (id, v) VALUES ($1, $2)",
    txInsertLiteral = "INSERT INTO luastress_tx (id, v) VALUES (%d, 'x')",
+   -- Begins a transaction by SQL in autocommit mode (B9).
+   txBegin = "BEGIN",
    txInsertSelect = "INSERT INTO luastress_tx (id, v) SELECT %d + range,"
       .. " 'x'" .. rowsUpTo("%d"),
    txUpdateAll = "UPDATE luastress_tx SET v = 'y'",

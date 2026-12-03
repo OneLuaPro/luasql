@@ -485,7 +485,17 @@ return {
    txRollbackToSavepoint = "ROLLBACK TO SAVEPOINT luastress",
    txDdl = "CREATE TABLE luastress_txddl (x INT) ENGINE = InnoDB",
    txDdlUndo = "DROP TABLE IF EXISTS luastress_txddl",
+   -- No txBegin: B9 rules 2 and 5 do not apply to luasql.odbc (decision
+   -- of b9-stress, 3 December 2026); ODBC leaves transaction control by
+   -- SQL undefined, and the Driver Manager calls no SQLEndTran in
+   -- autocommit mode. Observed (probe b9probe.lua, 3 December 2026):
+   -- after START TRANSACTION commit() and rollback() return true and do
+   -- nothing, the transaction stays open; setautocommit(false) takes it
+   -- over.
    transactionLimits = {
+      sqlTxControl = "ODBC leaves transaction control by SQL undefined;"
+         .. " luasql.odbc does not manage a transaction begun by SQL in"
+         .. " autocommit mode: begin one with setautocommit(false)",
       enableAutocommit = "setautocommit(true) rolls back an open"
          .. " transaction (luasql.odbc, as the other drivers of LuaSQL)",
       ddlCommits = "MariaDB commits an open transaction implicitly at"

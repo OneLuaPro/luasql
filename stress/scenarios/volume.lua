@@ -710,17 +710,6 @@ local function fillUp(ctx, stmt)
    error("insert: no error after " .. backend.fullFillRows .. " rows", 0)
 end
 
--- rollback() in autocommit mode: some drivers report that there is no
--- transaction (false and backend.noTransactionError), which is fine.
-local function rollbackIfOpen(ctx, conn)
-   local ok, err = conn:rollback()
-   local pattern = ctx.backend.noTransactionError
-   if ok or (ok == false and pattern and tostring(err):find(pattern)) then
-      return
-   end
-   check(ok, err, "rollback")
-end
-
 -- Rows of the full table with id, as the test session sees them.
 local function countFull(ctx, id)
    return countRows(ctx.testConn, string.format(ctx.backend.fullCount, id))
@@ -739,7 +728,7 @@ local function fullThenUsable(ctx)
    local conn = ctx.testConn
    local value, err = dbutil.queryValue(conn, ctx.backend.singleRowQuery)
    check(value, err, "query after the error")
-   rollbackIfOpen(ctx, conn)
+   rollback(conn)
    expect(countRows(conn, ctx.backend.volCount) >= 0, "count failed")
 end
 
