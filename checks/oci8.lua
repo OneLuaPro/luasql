@@ -1,10 +1,10 @@
 -- checks/oci8.lua
 -- Short functional test of the luasql OCI8 driver against an Oracle database.
--- The password is never printed. It comes from the environment variable
--- ORACLE_TEST_PASSWORD (a 3rd argument still works, but puts it into the
--- command line). Connection and user default to the variables of the
--- stress test: ORACLE_TEST_HOST, _PORT (1521), _NAME and ORACLE_TEST_USER;
--- an argument given wins. Optional: ORACLE_TEST_EXTERNAL, a connect
+-- The password comes from the environment variable ORACLE_TEST_PASSWORD
+-- only and is never printed; a password on the command line is refused.
+-- Connection and user default to the variables of the stress test:
+-- ORACLE_TEST_HOST, _PORT (1521), _NAME and ORACLE_TEST_USER; an argument
+-- given wins. Optional: ORACLE_TEST_EXTERNAL, a connect
 -- string for a logon without a password (operating system or wallet),
 -- and ORACLE_TEST_PROXY_USER with ORACLE_TEST_PROXY_PASSWORD for a proxy
 -- logon as ORACLE_TEST_USER; without them these checks are skipped.
@@ -12,11 +12,12 @@
 --
 --   set ORACLE_TEST_PASSWORD=...
 --   lua checks/oci8.lua
---   lua checks/oci8.lua tcps://DESKTOP-1HK25HF:2484/FREEPDB1
---   lua checks/oci8.lua DESKTOP-1HK25HF:1521/FREEPDB1 luatest
+--   lua checks/oci8.lua tcps://dbhost:2484/FREEPDB1
+--   lua checks/oci8.lua dbhost:1521/FREEPDB1 luatest
 --
 -- Needs the Oracle Instant Client (oci.dll) in PATH.
--- Exit code: 0 = all checks passed, 1 = at least one check failed.
+-- Exit code: 0 = all checks passed, 1 = at least one check failed,
+-- 2 = a password on the command line or missing variables.
 
 local argparse = require "argparse"
 
@@ -24,22 +25,41 @@ local parser = argparse("checks/oci8.lua", "Functional test of the luasql OCI8 d
 parser:argument("connect", "Easy Connect string, e.g. host:1521/service"
                 .. " (default: ORACLE_TEST_HOST:_PORT/_NAME)"):args("?")
 parser:argument("user", "Database user (default: env ORACLE_TEST_USER)"):args("?")
-parser:argument("passwd", "Password (default: env ORACLE_TEST_PASSWORD)"):args("?")
+-- a password on the command line is refused below; not shown in --help
+parser:argument("passwd"):args("?"):hidden(true)
 local args = parser:parse()
+if args.passwd then
+  io.stderr:write("checks/oci8.lua: the password comes from"
+                  .. " ORACLE_TEST_PASSWORD only, not from the command line\n")
+  os.exit(2)
+end
 if not args.connect and os.getenv("ORACLE_TEST_HOST") then
   args.connect = os.getenv("ORACLE_TEST_HOST") .. ":"
     .. (os.getenv("ORACLE_TEST_PORT") or "1521") .. "/"
     .. (os.getenv("ORACLE_TEST_NAME") or "")
 end
 args.user = args.user or os.getenv("ORACLE_TEST_USER")
-if not args.connect or not args.user then
-  io.stderr:write("checks/oci8.lua: no connection or user; give them as"
-                  .. " arguments or set ORACLE_TEST_HOST, _PORT, _NAME"
-                  .. " and ORACLE_TEST_USER\n")
-  os.exit(1)
+local passwd = os.getenv("ORACLE_TEST_PASSWORD")
+do
+  local missing = {}
+  if not args.connect then
+    missing[#missing + 1] = "no connection; give it as the first argument"
+      .. " or set ORACLE_TEST_HOST, _PORT and _NAME"
+  end
+  if not args.user then
+    missing[#missing + 1] = "no user; give it as the second argument or set"
+      .. " ORACLE_TEST_USER"
+  end
+  if not passwd or passwd == "" then
+    missing[#missing + 1] = "no password; set ORACLE_TEST_PASSWORD"
+  end
+  if #missing > 0 then
+    for _, m in ipairs(missing) do
+      io.stderr:write("checks/oci8.lua: " .. m .. "\n")
+    end
+    os.exit(2)
+  end
 end
-
-local passwd = args.passwd or os.getenv("ORACLE_TEST_PASSWORD")
 do
   local odd = passwd:match("^[%s\"']") or passwd:match("[%s\"']$")
   print(string.format("  [INFO] password length %d%s", #passwd,
