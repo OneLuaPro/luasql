@@ -17,13 +17,13 @@ does not hide them.
 
 ## Requirements
 
-- **luacom of OneLuaPro**, `OneLuaPro/luacom` `ca4d26a` or later: the driver
-  reads values with `luacom.SetConversion`. With an older luacom,
-  `require "luasql.ado"` fails with a message that says so.
+- **luacom with `SetConversion`**, `OneLuaPro/luacom` `ca4d26a` or later:
+  the driver reads values with `luacom.SetConversion`. With an older
+  luacom, `require "luasql.ado"` fails with a message that says so.
 - **A UTF-8 ANSI code page of the process** for text in UTF-8, as for
-  `luasql.odbc`: `lua.exe` of OneLuaPro has one through its manifest; another
-  host program converts text through its own ANSI code page. The driver does
-  not call `luacom.SetCodepage`, which acts on every user of luacom in the
+  `luasql.odbc`, e.g. a `lua.exe` with a UTF-8 manifest; another host
+  program converts text through its own ANSI code page. The driver does not
+  call `luacom.SetCodepage`, which acts on every user of luacom in the
   thread.
 - **`luacom.config.abort_on_error = true`**, the default of luacom. With
   `false` a failing COM call returns nothing instead of raising, and the
@@ -65,7 +65,7 @@ passwords out of the source code and out of printed text.
   for an unknown provider; the ODBC driver for a wrong user or password.
   psqlODBC Unicode gives only `Error: SqlState=08001` for a failed logon, as
   with `luasql.odbc`.
-- A new connection is in autocommit mode.
+- A new connection has autocommit on.
 
 ## Session Pooling
 
@@ -167,6 +167,10 @@ every statement. With autocommit off a transaction is always open:
 `commit` and `rollback`. `conn:setautocommit(true)` rolls back the open
 transaction. `commit` and `rollback` with autocommit on return `true`.
 
+- **Begin a transaction with `conn:setautocommit(false)`, not by SQL**: ADO
+  calls nothing for `commit` and `rollback` with autocommit on, so a
+  transaction begun by SQL stays open; with psqlODBC, `setautocommit(false)`
+  commits it.
 - **A transaction lost by an error** (e.g. a deadlock) cannot be seen through
   ADO, so `commit` returns `true` then, as with `luasql.odbc`. With psqlODBC
   an error inside a transaction rolls back only that statement (the default

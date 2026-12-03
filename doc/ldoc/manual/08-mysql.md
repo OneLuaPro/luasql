@@ -1,8 +1,8 @@
 # MySQL
 
 The driver `luasql.mysql` connects to MariaDB and MySQL servers through
-MariaDB Connector/C, the client library of MariaDB, which OneLuaPro links
-into the driver. It has been tested with MariaDB 12.3.4 on Windows and
+MariaDB Connector/C, the client library of MariaDB, linked statically in
+the tested build. It has been tested with MariaDB 12.3.4 on Windows and
 Connector/C 3.4.11.
 
 ## Connecting
@@ -18,7 +18,7 @@ local conn = assert(env:connect("luatest", "luatest",
 The arguments are the name of the database, the user name, the password,
 the host, the port, a Unix socket or named pipe, and client flags. Keep
 passwords out of the source code, e.g. in an environment variable. A new
-connection is in autocommit mode.
+connection has autocommit on.
 
 - **TLS is on by default**, as in Connector/C 3.4: the connection is
   encrypted and the certificate of the server is verified. MariaDB 11.4 and
@@ -156,7 +156,7 @@ MariaDB):
   (`mysql_stmt_send_long_data`): a statement with its values must fit into
   `max_allowed_packet` of the server (16 MB by default). A larger value gives
   `nil` and `Got a packet bigger than 'max_allowed_packet' bytes`, and the
-  server ends the connection. A string or binary value over 4 GB − 1 gives
+  server ends the connection. A string or binary value over 4 GB - 1 gives
   `nil` and `LuaSQL: value too large to bind` before anything is sent.
 - **Prepared statements on the server**: a statement closed by the garbage
   collector, or the statement of `conn:execute` with parameters whose cursor
@@ -165,7 +165,7 @@ MariaDB):
 
 ## Transactions
 
-- A new connection is in **autocommit** mode: every statement is committed
+- A new connection has **autocommit on**: every statement is committed
   when it ends.
 - `conn:setautocommit(false)`: the next statement begins a transaction,
   `conn:commit()` and `conn:rollback()` end it. `conn:prepare` begins none.
@@ -249,7 +249,7 @@ asynchronous: Connector/C is used in its blocking mode.
 - **Until `get_result` has returned `nil`, the connection can do nothing
   else**: `execute`, `prepare`, `stmt:execute`, `send_query` and `ping`
   raise an error, `commit`, `rollback`, `setautocommit` and `stmt:close` return
-  `false` and a message, as with PostgreSQL.
+  `false` and a message.
 
 ## Large Results
 
@@ -428,8 +428,8 @@ extra status result of every `CALL`.
   returns `0` and `1`, and the message comes from `get_result`.
 - **Results of `send_query` not read yet**: until `get_result` has returned
   `nil`, `execute` and `send_query` raise an error, and `commit`, `rollback`
-  and `setautocommit` return `false` and a message, as with postgres; with
-  LuaSQL they fail with `Commands out of sync`.
+  and `setautocommit` return `false` and a message; with LuaSQL they fail
+  with `Commands out of sync`.
 - **`getfd`** returns the socket of `mysql_get_socket` on all systems,
   without cutting it to 32 bits.
 

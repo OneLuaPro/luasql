@@ -8,11 +8,11 @@
 Firebird driver of LuaSQL.
 
 `luasql.firebird` connects Lua to a Firebird server through the client
-library of Firebird; in OneLuaPro the client is built into the driver and
-has no embedded engine. It implements the common LuaSQL objects
-(@{environment}, @{connection}, @{cursor}) and prepared statements
-(@{statement}) with typed parameters that stay with the statement, as the
-other drivers do.
+library of Firebird; a build may link the client statically into the
+driver (that client has no embedded engine). It implements the common
+LuaSQL objects (@{environment}, @{connection}, @{cursor}) and prepared
+statements (@{statement}) with typed parameters that stay with the
+statement, as the other drivers do.
 
 Text is UTF-8 in both directions: the connection uses the character set
 UTF8, and the server converts the text of all character sets. The
@@ -1944,7 +1944,7 @@ static int conn_rollback(lua_State *L) {
 /***
 Turns autocommit on or off.
 
-A new connection is in autocommit mode: every statement runs in a
+A new connection has autocommit on: every statement runs in a
 transaction of its own, which is committed when the statement ends, for a
 query when its cursor is closed. With autocommit off, the first statement
 starts a transaction (`SNAPSHOT`), which stays open until
@@ -2693,8 +2693,8 @@ Opens a connection to a database.
 The source is the connection string of Firebird, e.g.
 `"localhost:C:/data/test.fdb"`, `"dbhost/3050:/data/test.fdb"` or
 `"dbhost:alias"` with an alias of `databases.conf` on the server. The user
-name and the password are read as UTF-8. A new connection is in autocommit
-mode, and its statements use the SQL dialect of the database.
+name and the password are read as UTF-8. A new connection has autocommit
+on, and its statements use the SQL dialect of the database.
 
 @function connect
 @tparam string source the database

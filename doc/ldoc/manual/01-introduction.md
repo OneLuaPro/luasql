@@ -2,16 +2,16 @@
 
 LuaSQL is a simple interface from Lua to a DBMS (Database Management System).
 It lets a Lua program connect to a database, execute SQL statements and read
-the results row by row. This is the documentation of LuaSQL for
-[OneLuaPro](https://github.com/OneLuaPro), a fork of
+the results row by row. This is the documentation of a fork of
 [LuaSQL](https://github.com/lunarmodules/luasql) of the Lunar Modules
-project.
+project, developed at
+[github.com/OneLuaPro/luasql](https://github.com/OneLuaPro/luasql).
 
 It covers the Oracle driver `luasql.oci8`, the SQLite driver
 `luasql.sqlite3`, the DuckDB driver `luasql.duckdb`, the Firebird driver
 `luasql.firebird`, the PostgreSQL driver `luasql.postgres`, the MySQL driver
 `luasql.mysql`, the ODBC driver `luasql.odbc` and the ADO driver
-`luasql.ado`, which have been reworked for OneLuaPro and tested in depth.
+`luasql.ado`, which have been reworked in this fork and tested in depth.
 The ADO driver on purpose has no prepared statements and binds no
 parameters.
 
@@ -22,9 +22,9 @@ Every driver works with the same four kinds of objects:
 <table>
 <tr><th>Object</th><th>Created by</th><th>Purpose</th></tr>
 <tr><td>environment</td><td><code>driver.oci8()</code>, <code>driver.sqlite3()</code>, <code>driver.duckdb()</code>, <code>driver.firebird()</code>, <code>driver.postgres()</code>, <code>driver.mysql()</code>, <code>driver.odbc()</code>, <code>driver.ado()</code></td><td>holds the client library of the driver; opens connections</td></tr>
-<tr><td>connection</td><td><code>env:connect(...)</code></td><td>a session on the database server; runs statements and controls transactions</td></tr>
+<tr><td>connection</td><td><code>env:connect(...)</code></td><td>a session with the database; runs statements and controls transactions</td></tr>
 <tr><td>cursor</td><td><code>conn:execute(...)</code>, <code>stmt:execute(...)</code></td><td>the rows of a query, read one by one</td></tr>
-<tr><td>statement</td><td><code>conn:prepare(...)</code></td><td>a prepared statement, executed many times with parameters</td></tr>
+<tr><td>statement</td><td><code>conn:prepare(...)</code> (not in <code>luasql.ado</code>)</td><td>a prepared statement, executed many times with parameters</td></tr>
 </table>
 
 An object can be closed only after the objects it created, so they are closed
@@ -68,8 +68,8 @@ table instead: `cur:fetch({}, "a")` uses the column names as keys,
 The case of column names, in `cur:fetch({}, "a")` and in
 `cur:getcolnames()`, depends on the driver and the database: e.g.
 Firebird gives unquoted names in upper case (`ID`), `luasql.oci8` and
-PostgreSQL in lower case (`id`). Portable code uses quoted aliases (`SELECT id AS "id" ...`)
-or compares names without regard to case.
+PostgreSQL in lower case (`id`). Portable code uses quoted aliases
+(`SELECT id AS "id" ...`) or compares names without regard to case.
 
 ## Errors
 
@@ -128,7 +128,7 @@ Variables are closed in the reverse order of their declaration, so the
 cursor is closed before the connection. A connection that still has open
 cursors or statements refuses to close, and a to-be-closed variable ignores
 that refusal: the connection then stays open until the garbage collector
-closes it.
+has collected its cursors and statements and closes it.
 
 ## Differences from lunarmodules/luasql
 
@@ -144,14 +144,14 @@ Common to all drivers documented here:
   Errors above). A wrong use of the API raises an error, also in cases where
   LuaSQL returns `nil` and a message. A failure in the database or the
   client library returns `nil` and a message. `commit`, `rollback` and
-  `setautocommit` return `false` and a message on failure (LuaSQL: partly
-  `nil`); code that tests for `nil` misses it. `close` returns `false` and a
-  message only if the object is already closed or still has open objects of
-  its own; an error of the client library while releasing an object is
-  ignored, and the object is closed.
+  `setautocommit` return `false` and a message on failure (LuaSQL: `nil`
+  and a message in most drivers, `false` without a message in some, and no
+  value at all from oci8 on success); code that tests for `nil` misses it.
+  `close` returns `false` and a message only if the object is already closed
+  or still has open objects of its own; an error of the client library while
+  releasing an object is ignored, and the object is closed.
 - **The number of rows a statement has changed is an integer** (`1`);
-  LuaSQL returns a float (`1.0`) in most drivers. `luasql.sqlite3` and
-  `luasql.duckdb` still return a float, as LuaSQL does.
+  LuaSQL returns a float (`1.0`) in most drivers.
 - **Prepared statements** for oci8, sqlite3, duckdb, firebird, postgres and
   mysql: `conn:prepare` and statement objects with `execute`, `reset` and
   `close` (upstream pull request

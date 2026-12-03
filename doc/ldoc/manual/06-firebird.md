@@ -7,9 +7,10 @@ driver.
 
 ## Setup
 
-OneLuaPro builds the client library into the driver: no `fbclient.dll` is
-needed. This client has no embedded engine, so a connection always goes to
-a Firebird server, also on the same machine (`localhost`).
+A build may link the Firebird client statically into the driver, as
+`CMakeLists.txt` does; then no `fbclient.dll` is needed. This client has no
+embedded engine, so a connection always goes to a Firebird server, also on
+the same machine (`localhost`).
 
 ## Connecting
 
@@ -32,7 +33,7 @@ The first argument names the database in a form the client accepts:
 
 The name of the database, the user name and the password are read as UTF-8.
 Keep passwords out of the source code, e.g. in an environment variable. A new
-connection is in autocommit mode, and its statements use the SQL dialect of
+connection has autocommit on, and its statements use the SQL dialect of
 the database (normally 3).
 
 ## Character Set
@@ -124,14 +125,14 @@ What follows from the conversion by the server:
 
 ## Transactions
 
-- A new connection is in **autocommit** mode: every statement runs in a
+- A new connection has **autocommit on**: every statement runs in a
   transaction of its own, committed when the statement ends; for a query
   when its cursor is closed, after its last row or by `cur:close()`.
   Between statements no transaction is open, so each statement sees what
   other connections have committed.
 - `conn:setautocommit(false)` starts working with one transaction of the
-  connection (`SNAPSHOT`, read and write). The first
-  statement starts it, `conn:commit()` and `conn:rollback()` end it.
+  connection (`SNAPSHOT`, read and write). The first statement starts it,
+  `conn:commit()` and `conn:rollback()` end it.
 - While cursors of that transaction are open, `commit` and `rollback` only
   retain it: the changes are committed (or undone), the cursors stay
   readable, and the snapshot stays. The transaction ends with its last
@@ -164,15 +165,15 @@ What follows from the conversion by the server:
 - **Autocommit costs time**: a statement needs a start and a commit of its
   transaction in addition. Measured on one machine (localhost, Firebird
   5.0.4, client 6.0), a small query took about twice as long with autocommit
-  on. Many statements in a row are faster with
-  autocommit off and one commit at the end.
+  on. Many statements in a row are faster with autocommit off and one commit
+  at the end.
 
 ### Lock Timeout
 
 The option `locktimeout` sets how long a statement waits for a row that
 another transaction has locked, in milliseconds: `-1`, the default, waits
 without a limit, `0` does not wait (`NOWAIT`), a value from 1 to 32767000
-waits so long. `conn:getoption("locktimeout")` returns the value as set.
+waits that long. `conn:getoption("locktimeout")` returns the value as set.
 `SET TRANSACTION` by SQL is refused, so this option is the way to limit the
 wait.
 

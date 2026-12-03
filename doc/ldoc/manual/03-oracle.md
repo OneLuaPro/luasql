@@ -8,10 +8,12 @@ Oracle 23ai, `JSON` needs 21c.
 
 ## Setup
 
-OneLuaPro does not ship the Oracle client. Download **Oracle Instant Client
-23, Basic or Basic Light, 64-bit** from Oracle and copy its DLLs into the
-folder `lib\3rdparty` of the OneLuaPro installation; a folder in `PATH`
-works as well. Without them, `require "luasql.oci8"` fails with:
+The driver needs **Oracle Instant Client 23, Basic or Basic Light,
+64-bit**, which LuaSQL does not include. Download it from Oracle and put its
+folder into `PATH`, or copy its DLLs into a folder that is in `PATH`.
+Without them, `require "luasql.oci8"` fails on Windows with a message that
+names `oci.dll`; its hint on the folder `lib\3rdparty` is meant for the
+OneLuaPro distribution:
 
 ```
 luasql.oci8: Oracle Instant Client not found (oci.dll, error 126). ...
@@ -222,8 +224,8 @@ for compatibility with LuaSQL.
 
 ### JSON
 
-JSON values arrive as text. Decode them with a JSON module of OneLuaPro,
-e.g. `lua-cjson` or `dkjson`:
+JSON values arrive as text. Decode them with a JSON module, e.g.
+`lua-cjson` or `dkjson`:
 
 ```lua
 local cjson = require "cjson"
@@ -247,7 +249,7 @@ from 0, values).
 The driver fetches the vector itself and converts it on the client
 (`OCIVectorToText`), so there is no limit of length; 65535 `FLOAT64` values,
 1.6 MB of text, arrive whole. This needs a driver built with an Instant
-Client SDK that knows `VECTOR` (23.4 or later; OneLuaPro builds with 23.26);
+Client SDK that knows `VECTOR` (23.4 or later; tested with the SDK 23.26);
 built with an older one, a `VECTOR` column is not supported.
 
 With a `VECTOR` column in the result OCI fetches each row on its own, one
@@ -410,7 +412,7 @@ A block changes four things:
   fails, the temporary LOBs of the rows before it stay until the session
   ends, since OCI reports none of these rows (SQL*Plus with `ARRAYSIZE`
   behaves the same); with `prefetch` 0 none stay. Each such error leaves up
-  to `prefetch` − 1 temporary LOBs per LOB column, and they add up without a
+  to `prefetch` - 1 temporary LOBs per LOB column, and they add up without a
   bound within the session: with `prefetch` 100, 20 errors left 980 (49
   each).
 - **The buffers of a block** are allocated at every such query, whatever the
@@ -504,7 +506,7 @@ with 2000 ms it gave `ORA-03156` after 3 s and the connection stayed usable.
 
 ## Transactions
 
-- A new connection is in **autocommit** mode: every statement is committed
+- A new connection has **autocommit on**: every statement is committed
   when it succeeds. `conn:setautocommit(false)` starts working with
   transactions, ended by `conn:commit()` or `conn:rollback()`.
 - `conn:setautocommit(true)` rolls back an open transaction.

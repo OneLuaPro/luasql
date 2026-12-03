@@ -2778,7 +2778,7 @@ static int conn_rollback (lua_State *L) {
 /*** @type connection */
 /***
 Turns autocommit on or off.
-A new connection is in autocommit mode. Turning it on rolls back an open
+A new connection has autocommit on. Turning it on rolls back an open
 transaction first (the server would commit it); if that fails, autocommit
 stays off. With autocommit off, the next statement begins a transaction.
 @function setautocommit
@@ -2846,7 +2846,7 @@ verified, as MariaDB Connector/C 3.4 does it by default; the client flags
 (no verification of the certificate) of the module turn this off. Further
 options come from the option files of Connector/C (groups `[client]`,
 `[client-server]`, `[client-mariadb]` and `[client-lua]`). Keep passwords
-out of the source code. A new connection is in autocommit mode.
+out of the source code. A new connection has autocommit on.
 
 @function connect
 @tparam string source the name of the database

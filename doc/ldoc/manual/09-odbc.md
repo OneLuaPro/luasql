@@ -44,16 +44,17 @@ a connection string with a password has to be built at run time.
   misspelled option has no effect.
 - Neither vendor driver repeats the connection string or the password in its
   messages.
-- A new connection is in autocommit mode.
+- A new connection has autocommit on.
 
 ## Text
 
 The driver calls the ANSI functions of ODBC. The Driver Manager converts
 their text between the ANSI code page of the process and the UTF-16 of a
-Unicode vendor driver. `lua.exe` of OneLuaPro declares UTF-8 as its ANSI code
-page (in its manifest), so text goes in and out as UTF-8 without loss, also
-characters outside the code page of the console. Another host program
-converts through its own ANSI code page (not measured).
+Unicode vendor driver. A host program whose ANSI code page is UTF-8 (e.g.
+through a manifest, as the tested `lua.exe` has) passes text in and out as
+UTF-8 without loss, also characters outside the code page of the console.
+Another host program converts through its own ANSI code page (not
+measured).
 
 - **MariaDB needs `CHARSET=utf8mb4`** in the DSN or the connection string.
   Without it Connector/ODBC takes the code page of the console: with 850 it
@@ -161,7 +162,7 @@ servers do with the values:
   (`invalid input syntax for type timestamp`).
 - **`T.binary`** is kept exactly into `bytea`, `BLOB` and `LONGBLOB` columns,
   also empty. A MariaDB `BLOB` holds at most 65535 bytes (`Data too long`
-  above); use `LONGBLOB`. A string or binary value over 2 GB − 1 gives `nil`
+  above); use `LONGBLOB`. A string or binary value over 2 GB - 1 gives `nil`
   and `LuaSQL: value too large to bind`.
 - **The number of variable arguments** must be the number of placeholders;
   otherwise `nil` and `LuaSQL: statement has 2 parameters, 1 given`. Both
@@ -176,13 +177,20 @@ servers do with the values:
 
 ## Transactions
 
-- A new connection is in **autocommit** mode.
-- `conn:setautocommit(false)` switches to manual mode; the vendor driver
+- A new connection has **autocommit on**.
+- `conn:setautocommit(false)` switches autocommit off; the vendor driver
   begins a transaction with the next statement. `conn:commit()` and
   `conn:rollback()` end it.
 - **`conn:setautocommit(true)` rolls back an open transaction**, as the other
   drivers of LuaSQL do; the ODBC specification would commit it.
-- `conn:commit()` and `conn:rollback()` in autocommit mode return `true`.
+- `conn:commit()` and `conn:rollback()` with autocommit on return `true`.
+- **Begin a transaction with `conn:setautocommit(false)`, not by SQL**
+  (`BEGIN`, `START TRANSACTION`): ODBC leaves transaction control by SQL
+  undefined, and `commit` and `rollback` with autocommit on do not end such
+  a transaction. In the tests, Connector/ODBC kept a transaction begun by
+  `START TRANSACTION` open after `commit` and `rollback`
+  (`setautocommit(false)` took it over), and psqlODBC committed one begun
+  by `BEGIN` at the next statement.
 - `conn:close()`, the garbage collector and a to-be-closed variable roll back
   an open transaction before they disconnect.
 - **`luasql.odbc` cannot report a lost transaction.** ODBC has no way to ask
@@ -303,7 +311,7 @@ for memory, read them in parts with `LIMIT` and a key.
   TLS, or it can use `luasql.mysql`, which does not have the leak.
 - **TLS version.** On Windows 10, Connector/ODBC negotiates at most TLS 1.2
   (Schannel with the legacy credential structure). `luasql.mysql`
-  (Connector/C with LibreSSL, 4.3.2 in the OneLuaPro build) negotiates
+  (Connector/C with LibreSSL 4.3.2 in the tested build) negotiates
   TLS 1.3 with the same server.
 
 ## Behavior Worth Knowing

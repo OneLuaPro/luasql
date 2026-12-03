@@ -13,11 +13,11 @@ server. It implements the common LuaSQL objects (@{environment},
 @{connection}, @{cursor}) and prepared statements (@{statement}) with typed
 parameters that stay bound, as the Oracle and the SQLite driver do.
 
-In OneLuaPro, DuckDB is built into the driver with a set of extensions
-(Parquet, JSON, Excel, HTTPS, PostgreSQL, MySQL, SQLite, ODBC, spatial and
-more), loaded on every connection. The @{05-duckdb.md|DuckDB topic}
-describes connecting, the data types, the extensions and the behavior of
-DuckDB that is worth knowing.
+A build may link DuckDB into the driver with a set of extensions (Parquet,
+JSON, Excel, HTTPS, PostgreSQL, MySQL, SQLite, ODBC, spatial and more), as
+`CMakeLists.txt` does; they are then loaded on every connection. The
+@{05-duckdb.md|DuckDB topic} describes connecting, the data types, the
+extensions and the behavior of DuckDB that is worth knowing.
 
 All objects follow the same rules:
 
@@ -1878,7 +1878,7 @@ static int conn_rollback(lua_State *L) {
 /***
 Turns autocommit on or off.
 
-A new connection is in autocommit mode: DuckDB commits each statement when
+A new connection has autocommit on: DuckDB commits each statement when
 it succeeds. Turning autocommit off begins a transaction; it stays open
 until @{connection:commit} or @{connection:rollback}, which begin the next
 one. If a transaction begun by SQL (`BEGIN`) is open, turning autocommit
@@ -1954,8 +1954,8 @@ The file is created if it does not exist. All connections to a file in the
 process share one database object of DuckDB, also connections of other
 environments and Lua states. `":memory:"` (or `""`) opens a new database in
 memory for this connection only; `":memory:name"` opens a database in
-memory that all connections with that name share. A new connection is in
-autocommit mode.
+memory that all connections with that name share. A new connection has
+autocommit on.
 
 @function connect
 @tparam string source file name of the database, `":memory:"` or

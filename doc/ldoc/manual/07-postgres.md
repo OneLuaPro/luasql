@@ -29,7 +29,7 @@ User, password, host and port given as further arguments override those of
 the string. What is given nowhere comes from the environment variables of
 libpq (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, ...), from the password
 file of libpq or from its defaults. Keep passwords out of the source code,
-e.g. in an environment variable. A new connection is in autocommit mode.
+e.g. in an environment variable. A new connection has autocommit on.
 A connect that fails returns `nil` and a message; a message of the server
 before the logon, e.g. for a wrong password, may not be UTF-8 (see
 [Behavior Worth Knowing](#Behavior_Worth_Knowing)).
@@ -115,7 +115,7 @@ What follows from this:
   `date`. An integer goes into a `text` column as its digits, a boolean as
   `true` or `false`.
 - **A float with a fraction does not go into an `integer` column**: `1.5`
-  gives the error of the server (Firebird rounds). A float with an integral
+  gives the error of the server. A float with an integral
   value is sent as an integer (`42.0` as `42`) and goes in. A float goes into
   a `numeric` rounded to its scale.
 - **A boolean goes only into `boolean` and text**; into an `integer` it
@@ -135,7 +135,7 @@ What follows from this:
   `T.binary`.
 - **`''` is not NULL**: it is stored as an empty string, and an empty
   `T.binary` as an empty `bytea`.
-- **A string or binary value over 2 GB − 1** gives `nil` and
+- **A string or binary value over 2 GB - 1** gives `nil` and
   `LuaSQL: value too large to bind`; PostgreSQL itself takes at most 1 GB
   per value.
 - **`conn:execute` with parameters takes one statement**: several give an
@@ -143,7 +143,7 @@ What follows from this:
 
 ## Transactions
 
-- A new connection is in **autocommit** mode: every statement is committed
+- A new connection has **autocommit on**: every statement is committed
   when it ends. Between statements no transaction is open.
 - `conn:setautocommit(false)`: the next statement begins a transaction
   (`BEGIN`), `conn:commit()` and `conn:rollback()` end it, and the statement
@@ -225,7 +225,7 @@ environment and connections. Objects of the driver cannot be passed between
 threads. A thread waiting in a call of the driver, e.g. a long query, cannot
 be cancelled before the call returns.
 
-## Limitations
+## COPY
 
 `COPY ... FROM STDIN` and `COPY ... TO STDOUT` are not supported: they
 return `nil` and `LuaSQL: COPY FROM STDIN is not supported` (or
@@ -336,14 +336,6 @@ common to all drivers, among them the handling of errors, are in the
   rolls it back, as in LuaSQL.
 - **A closed object raises an error that starts with `LuaSQL:`** (e.g.
   `LuaSQL: cursor is closed`); LuaSQL raises it as `bad argument #1 to ...`.
-- **Transactions:** `conn:commit()`, `conn:rollback()` and
-  `conn:setautocommit(true)` return `false` and a message if the server fails
-  them; LuaSQL ignores the failure. If `setautocommit(true)` cannot roll back,
-  autocommit stays off.
-- **Transactions:** after a lost connection, `conn:rollback()` and
-  `conn:setautocommit(true)` return `true` (the server rolls back the
-  transaction of a lost connection), `conn:commit()` returns `false` and a
-  message.
 - **An SQL text without a statement** (`""`, `";"`) returns 0; LuaSQL returns
   `nil` and a message without the error.
 - **`COPY ... FROM STDIN` and `COPY ... TO STDOUT`** return `nil` and
@@ -357,20 +349,31 @@ common to all drivers, among them the handling of errors, are in the
   then. A `varchar` without a length is `"varchar"`; LuaSQL gives
   `"varchar (-5)"`.
 - **Messages of the server** end without the line end of libpq.
-- **Asynchronous queries** (`send_query`, `poll`, `get_result`, `getfd`): the
-  connection stays in the blocking mode of libpq; LuaSQL switches it to the
-  non-blocking mode at the connect and back and forth with `execute` and
-  `send_query`.
-- **Asynchronous queries:** `send_query` returns `true`; LuaSQL returns `true`
-  and the state of the sending.
-- **Asynchronous queries:** while a query of `send_query` has results that
-  were not read with `get_result` (until it returns `nil`), `execute` and
-  `send_query` raise an error, and `commit`, `rollback` and
-  `setautocommit(true)` return `false` and a message; with LuaSQL libpq
-  refuses the second `send_query`, and `execute` waits for the results and
-  drops them.
 - **`conn:execute(sql, ...)` binds further arguments as parameters**; LuaSQL
   ignores them. With parameters the text holds one statement.
+
+#### Transactions
+
+- **`conn:commit()`, `conn:rollback()` and `conn:setautocommit(true)` return
+  `false` and a message if the server fails them**; LuaSQL ignores the
+  failure. If `setautocommit(true)` cannot roll back, autocommit stays off.
+- **After a lost connection, `conn:rollback()` and
+  `conn:setautocommit(true)` return `true`** (the server rolls back the
+  transaction of a lost connection), `conn:commit()` returns `false` and a
+  message.
+
+#### Asynchronous Queries
+
+- **The connection stays in the blocking mode of libpq** (`send_query`,
+  `poll`, `get_result`, `getfd`); LuaSQL switches it to the non-blocking mode
+  at the connect and back and forth with `execute` and `send_query`.
+- **`send_query` returns `true`**; LuaSQL returns `true` and the state of the
+  sending.
+- **While a query of `send_query` has results that were not read** with
+  `get_result` (until it returns `nil`), `execute` and `send_query` raise an
+  error, and `commit`, `rollback` and `setautocommit(true)` return `false` and
+  a message; with LuaSQL libpq refuses the second `send_query`, and `execute`
+  waits for the results and drops them.
 
 ### Additions
 

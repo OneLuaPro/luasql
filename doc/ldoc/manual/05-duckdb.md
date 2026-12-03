@@ -2,12 +2,12 @@
 
 The driver `luasql.duckdb` works with DuckDB databases. DuckDB has no
 server: a database is a single file, opened by the driver in the process of
-the Lua program, or a database in memory. OneLuaPro builds DuckDB into the
-driver together with a set of extensions, e.g. to read Parquet and Excel
-files, to query PostgreSQL, MySQL and SQLite databases or to read files
-over HTTPS (see Extensions below). It has been tested with Lua 5.5 and
-DuckDB 1.5.6, on Windows built into OneLuaPro with its extensions and on
-Linux with the release library.
+the Lua program, or a database in memory. A build may link DuckDB into the
+driver together with extensions, e.g. to read Parquet and Excel files, to
+query PostgreSQL, MySQL and SQLite databases or to read files over HTTPS;
+`CMakeLists.txt` does so (see Extensions below). It has been tested with
+Lua 5.5 and DuckDB 1.5.6, on Windows as a static build with the extensions
+below and on Linux with the release library.
 
 ## Connecting
 
@@ -38,7 +38,7 @@ its last connection is closed.
 Another process cannot open a file that is open in this one, not even
 read-only; it gets `IO Error: Could not set lock on file ...`. A file that
 cannot be opened, e.g. in a folder that does not exist, gives `nil` and a
-message. A new connection is in autocommit mode.
+message. A new connection has autocommit on.
 
 ## Text
 
@@ -157,8 +157,9 @@ error at the execute, e.g. `Conversion Error` for 3000000000 into an
 
 ## Extensions
 
-DuckDB is extended by extensions. These are built into the driver in
-OneLuaPro and loaded on every connection, without `INSTALL` or `LOAD`:
+DuckDB is extended by extensions. A build that links them into the driver,
+as `CMakeLists.txt` does, loads them on every connection, without `INSTALL`
+or `LOAD`; the tested build has these:
 
 <table>
 <tr><th>Extension</th><th>For</th></tr>
@@ -219,7 +220,7 @@ These are worth knowing:
 
 ## Transactions
 
-- A new connection is in **autocommit** mode: DuckDB commits each statement
+- A new connection has **autocommit on**: DuckDB commits each statement
   when it succeeds.
 - `conn:setautocommit(false)` begins a transaction. `conn:commit()` and
   `conn:rollback()` end it and begin the next one, so with autocommit off a
@@ -281,7 +282,7 @@ These come from DuckDB, not from the driver, and are kept as they are:
 
 - **`conn:execute` without parameters runs all statements of a text** and
   returns the result of the last one. If a later statement fails, the
-  earlier ones have already run, and in autocommit mode they are committed.
+  earlier ones have already run, and with autocommit on they are committed.
   `conn:execute` with parameters and `conn:prepare` take one statement:
   more give `Cannot prepare multiple statements at once!`. A text without a
   statement (`""`, `";"`, only a comment) returns 0 from `conn:execute`;
@@ -370,6 +371,8 @@ common to all drivers, among them the handling of errors, are in the
   the first one is closed; on Linux the second connection gets a database
   object of its own on the same file, which does not see the changes of the
   first, and changes can get lost.
+- **A closed object raises an error that starts with `LuaSQL:`** (e.g.
+  `LuaSQL: cursor is closed`); LuaSQL raises it as `bad argument #1 to ...`.
 - **`conn:close()` with open cursors or statements** returns `false` and a
   message, as the LuaSQL manual says; LuaSQL closes the connection all the
   same.
@@ -401,7 +404,8 @@ Beyond what the fork adds to all drivers (see the
 
 - names of parameters without `$`;
 - `luasql._CLIENTVERSION`, the version of DuckDB (e.g. `"v1.5.6"`);
-- the extensions built into OneLuaPro (see Extensions above).
+- the extensions linked into the driver by `CMakeLists.txt` (see Extensions
+  above).
 
 ### Fixes
 

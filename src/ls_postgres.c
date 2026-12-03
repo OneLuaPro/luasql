@@ -2146,7 +2146,7 @@ static int conn_rollback (lua_State *L) {
 /***
 Turns autocommit on or off.
 
-A new connection is in autocommit mode: every statement is committed when
+A new connection has autocommit on: every statement is committed when
 it ends. With autocommit off, a transaction is begun before the first
 statement and ended by @{connection:commit} or @{connection:rollback}.
 Turning autocommit on rolls back an open transaction; if that fails, the
@@ -2219,8 +2219,8 @@ from the environment variables of libpq (`PGHOST`, `PGPORT`, `PGUSER`,
 `PGPASSWORD`, ...) or its defaults. Keep passwords out of the source code.
 
 The driver sets the client encoding of the connection to UTF8 and the date
-style to ISO if the server reports others. A new connection is in
-autocommit mode.
+style to ISO if the server reports others. A new connection has
+autocommit on.
 
 @function connect
 @tparam string source the database or a connection string

@@ -19,7 +19,8 @@ A value comes back by the SQL type the vendor driver reports for its column:
 integers as integers (an unsigned `BIGINT` as text), `REAL`, `FLOAT` and
 `DOUBLE` as floats, `BIT` as a boolean, binary types as bytes, all others as
 the text of the vendor driver (`NUMERIC` and `DECIMAL` exact). Text is in the
-ANSI code page of the process, UTF-8 in `lua.exe` of OneLuaPro. Much of the
+ANSI code page of the process, UTF-8 in a host program with a UTF-8
+manifest. Much of the
 behavior comes from the vendor driver and differs between them; the
 @{09-odbc.md|ODBC topic} describes connecting, text, the data types,
 parameters, transactions and the behavior of the vendor drivers worth
@@ -1792,7 +1793,7 @@ static int conn_execute (lua_State *L)
 /*** @type connection */
 /***
 Commits the current transaction.
-In autocommit mode there is nothing to do, and the result is `true`.
+With autocommit on there is nothing to do, and the result is `true`.
 `luasql.odbc` cannot tell whether the DBMS has rolled the transaction back
 after an error (e.g. a deadlock): the result is `true` all the same (see
 the @{09-odbc.md|ODBC topic}).
@@ -1818,7 +1819,7 @@ static int conn_commit (lua_State *L) {
 /*** @type connection */
 /***
 Rolls back the current transaction.
-In autocommit mode there is nothing to do, and the result is `true`.
+With autocommit on there is nothing to do, and the result is `true`.
 @function rollback
 @treturn[1] boolean `true`
 @treturn[2] boolean `false`

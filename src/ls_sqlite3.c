@@ -13,9 +13,9 @@ objects (@{environment}, @{connection}, @{cursor}) and prepared statements
 (@{statement}) with typed parameters that stay bound, as the Oracle driver
 does.
 
-In OneLuaPro the driver is built with sqlean, SQLite with a set of
-extensions; their functions (`crypto_sha256`, `uuid4`, `regexp_like`, ...)
-are available on every connection. The @{04-sqlite3.md|SQLite topic}
+Built with sqlean (build option `LUASQL_SQLITE3_SQLEAN`), SQLite with a set
+of extensions, the driver offers their functions (`crypto_sha256`, `uuid4`,
+`regexp_like`, ...) on every connection. The @{04-sqlite3.md|SQLite topic}
 describes connecting, the data types and the behavior of SQLite that is
 worth knowing.
 
@@ -1587,7 +1587,7 @@ static int conn_getlastautoid(lua_State *L)
 /***
 Turns autocommit on or off.
 
-A new connection is in autocommit mode: SQLite commits each statement when
+A new connection has autocommit on: SQLite commits each statement when
 it succeeds. Turning autocommit off begins a transaction; it stays open
 until @{connection:commit} or @{connection:rollback}, which begin the next
 one. If SQLite rolls the transaction back after an error, the next execute
@@ -1769,9 +1769,9 @@ Opens a connection to a database file.
 
 The file is created if it does not exist (unless `readonly` is `true`).
 `":memory:"` opens a new database in memory, which exists only as long as
-the connection. With the option `LUASQL_SQLITE3_SQLEAN` of the build (on in
-OneLuaPro), the functions of sqlean are available on every connection, see
-the @{04-sqlite3.md|SQLite topic}. A new connection is in autocommit mode.
+the connection. With the option `LUASQL_SQLITE3_SQLEAN` of the build (on by
+default), the functions of sqlean are available on every connection, see
+the @{04-sqlite3.md|SQLite topic}. A new connection has autocommit on.
 
 @function connect
 @tparam string source file name of the database, or `":memory:"`

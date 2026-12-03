@@ -2,11 +2,11 @@
 
 The driver `luasql.sqlite3` works with SQLite databases. SQLite has no
 server: a database is a single file, opened directly by the driver, or a
-database in memory. OneLuaPro builds the driver against sqlean, SQLite
-with a bundle of extensions, so their functions are available in SQL as
-well (see sqlean below). It has been tested with Lua 5.5 on Windows against
-SQLite 3.53.4 with sqlean 0.28.4-20-g912ae88 (OneLuaPro), and on Linux with
-SQLite 3.45 and 3.50.
+database in memory. Built against sqlean, SQLite with a bundle of
+extensions, the driver offers their functions in SQL as well (build option
+`LUASQL_SQLITE3_SQLEAN`, see sqlean below). It has been tested with Lua 5.5
+on Windows against SQLite 3.53.4 with sqlean 0.28.4-20-g912ae88 (a static
+build), and on Linux with SQLite 3.45 and 3.50.
 
 ## Connecting
 
@@ -32,8 +32,8 @@ local ro   = assert(env:connect("data.db", nil, true))    -- read-only
 ```
 
 A file that cannot be opened, e.g. in a folder that does not exist, gives
-`nil` and `LuaSQL: unable to open database file`. A new connection is in
-autocommit mode.
+`nil` and `LuaSQL: unable to open database file`. A new connection has
+autocommit on.
 
 ### Lock Timeout
 
@@ -140,10 +140,11 @@ How SQLite receives the parameters of `stmt:execute` and `conn:execute`
 
 ## sqlean
 
-With the option `LUASQL_SQLITE3_SQLEAN` of the build, which OneLuaPro sets,
-the driver registers the functions of sqlean on every connection. Which
-modules and functions there are is described with sqlean in the OneLuaPro
-documentation; `sqlean_version()` returns the version of sqlean.
+With the build option `LUASQL_SQLITE3_SQLEAN` (on by default in
+`CMakeLists.txt`), the driver registers the functions of sqlean on every
+connection. Which modules and functions there are is described in the
+[documentation of sqlean](https://github.com/nalgeon/sqlean);
+`sqlean_version()` returns the version of sqlean.
 
 ```lua
 local cur = assert(conn:execute(
@@ -186,7 +187,7 @@ Two consequences are worth knowing:
 
 ## Transactions
 
-- A new connection is in **autocommit** mode: SQLite commits each statement
+- A new connection has **autocommit on**: SQLite commits each statement
   when it succeeds.
 - `conn:setautocommit(false)` begins a transaction. `conn:commit()` and
   `conn:rollback()` end it and begin the next one, so with autocommit off a
@@ -197,7 +198,7 @@ Two consequences are worth knowing:
 - `conn:setautocommit(true)` rolls back an open transaction.
 - `conn:close()`, the garbage collector and a to-be-closed variable roll
   back an open transaction (SQLite does it when the database is closed).
-- In autocommit mode `conn:commit()` and `conn:rollback()` return `true`
+- With autocommit on, `conn:commit()` and `conn:rollback()` return `true`
   when no transaction is open. A transaction begun by SQL (`BEGIN` through
   `conn:execute`) is open until it ends; `conn:commit()` and
   `conn:rollback()` then commit or roll it back, as with autocommit off,
@@ -237,11 +238,12 @@ such an error if the work must be done as a whole.
 
 ## Threads
 
-SQLite in OneLuaPro is built thread-safe. Several Lua states in different
-threads, e.g. the lanes of Lua Lanes, can use the driver at the same time,
-each with its own environment and connections; objects of the driver
-cannot be passed between threads. Connections to the same file in
-different threads lock each other as described above.
+SQLite must be built thread-safe, which is its default; the tested build
+is. Several Lua states in different threads, e.g. the lanes of Lua Lanes,
+can use the driver at the same time, each with its own environment and
+connections; objects of the driver cannot be passed between threads.
+Connections to the same file in different threads lock each other as
+described above.
 
 ## Behavior Worth Knowing
 
@@ -281,7 +283,7 @@ These come from SQLite, not from the driver, and are kept as they are:
   so a transaction takes its write lock only at its first change. After
   such an error, roll the transaction back with `conn:rollback()` and run it
   again. To wait for the lock instead, send `BEGIN IMMEDIATE` with
-  `conn:execute` in autocommit mode and end the transaction with `COMMIT`
+  `conn:execute` with autocommit on and end the transaction with `COMMIT`
   or `ROLLBACK` by SQL: it takes the write lock at once, waiting for it up
   to the busy timeout. With autocommit off this is not possible, because the
   driver always has a transaction open (`BEGIN IMMEDIATE` fails with

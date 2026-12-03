@@ -10,7 +10,7 @@ Oracle driver of LuaSQL.
 `luasql.oci8` connects Lua to Oracle databases through OCI, the Oracle Call
 Interface of the Oracle Instant Client. It implements the common LuaSQL
 objects (@{environment}, @{connection}, @{cursor}) and prepared statements
-(@{statement}), plus the additions of OneLuaPro: driver options, typed
+(@{statement}), plus the additions of this fork: driver options, typed
 parameters that stay bound and `statement:reset`.
 
 The driver needs the DLLs of Oracle Instant Client 23 (64-bit). If they are
@@ -2619,7 +2619,7 @@ static int conn_rollback (lua_State *L) {
 /***
 Turns autocommit on or off.
 
-A new connection is in autocommit mode: each statement is committed when it
+A new connection has autocommit on: each statement is committed when it
 succeeds. With autocommit off, changes stay in a transaction until
 @{connection:commit} or @{connection:rollback}. Turning autocommit on rolls
 back an open transaction. Oracle commits an open transaction implicitly at
@@ -2849,7 +2849,7 @@ of `tnsnames.ora` or a full connect descriptor
 @tparam[opt] string user user name; without user and password: external
 credentials
 @tparam[opt] string password password of the user
-@treturn[1] connection the new connection, in autocommit mode
+@treturn[1] connection the new connection, with autocommit on
 @treturn[2] nil
 @treturn[2] string error message, e.g. with `ORA-01017` (invalid user name or
 password) or `ORA-12541` (no listener); the text of logon errors is in the

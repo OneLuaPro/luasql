@@ -275,7 +275,8 @@ add_luasql_driver(oci8 "src/ls_oci8.c"
 # Documentation (LDoc)
 # Generated from the LDoc comments in src/ and from doc/ldoc (manual, examples,
 # style) into <build>/doc, installed to <prefix>/share/doc/luasql. Needs ldoc,
-# e.g. the one of the OneLuaPro installation; skipped with a warning without.
+# searched in bin of the install prefix and of the Lua installation, then in
+# PATH; skipped with a warning without.
 option(LUASQL_BUILD_DOC "Generate the LDoc documentation" ON)
 if(LUASQL_BUILD_DOC)
   find_program(LDOC_EXECUTABLE NAMES ldoc ldoc.bat

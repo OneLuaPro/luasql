@@ -1,6 +1,6 @@
 # Prepared Statements
 
-A prepared statement is parsed once by the server and can then be executed
+A prepared statement is parsed once by the database and can then be executed
 many times with different values. The values are not part of the SQL text,
 so they need no quoting and cannot change the statement (no SQL injection).
 Prepared statements come from upstream pull request
@@ -83,8 +83,8 @@ values in it; placeholders not in it keep their value (see below).
 `conn:execute(sql, ...)` takes parameters in the same forms; without further
 arguments it binds nothing. It prepares the statement at each call, so a table
 binds only the values in it and a placeholder without a value gives
-`ORA-01008` in Oracle, is NULL in SQLite and gives an error in DuckDB, in
-Firebird, in PostgreSQL, in MySQL and in ODBC
+`ORA-01008` in Oracle, is NULL in SQLite and gives an error in DuckDB (the
+message of DuckDB) and in Firebird, PostgreSQL, MySQL and ODBC
 (`LuaSQL: parameter 2 has no value`). In DuckDB, PostgreSQL and MySQL,
 `conn:execute` without parameters runs all statements of the text (in MySQL
 with `CLIENT_MULTI_STATEMENTS`); with parameters it takes one statement. In
@@ -160,9 +160,9 @@ of them.
 <tr><td><code>T.number</code></td><td>number</td><td>double; Oracle keeps 15 significant digits</td></tr>
 <tr><td><code>T.string</code></td><td>string</td><td>text of any length, also into <code>CLOB</code> columns; <code>"\0"</code> is kept</td></tr>
 <tr><td><code>T.boolean</code></td><td>boolean</td><td>the text <code>'1'</code> or <code>'0'</code></td></tr>
-<tr><td><code>T.date</code></td><td><code>"YYYY-MM-DD"</code> or <code>"YYYY-MM-DD HH24:MI:SS"</code></td><td><code>DATE</code></td></tr>
-<tr><td><code>T.timestamp</code></td><td><code>"YYYY-MM-DD HH24:MI:SS"</code> with optional fraction</td><td><code>TIMESTAMP</code> without time zone</td></tr>
-<tr><td><code>T.time</code></td><td><code>"HH24:MI:SS"</code> with optional fraction</td><td>text; Oracle has no <code>TIME</code> type</td></tr>
+<tr><td><code>T.date</code></td><td><code>"YYYY-MM-DD"</code> or <code>"YYYY-MM-DD HH:MM:SS"</code></td><td><code>DATE</code></td></tr>
+<tr><td><code>T.timestamp</code></td><td><code>"YYYY-MM-DD HH:MM:SS"</code> with optional fraction</td><td><code>TIMESTAMP</code> without time zone</td></tr>
+<tr><td><code>T.time</code></td><td><code>"HH:MM:SS"</code> with optional fraction</td><td>text; Oracle has no <code>TIME</code> type</td></tr>
 <tr><td><code>T.binary</code></td><td>string of bytes</td><td>bytes, unchanged, into <code>RAW</code> and <code>BLOB</code> columns</td></tr>
 <tr><td><code>T.null</code></td><td>none, or <code>T.null</code> as value of a pair</td><td>NULL</td></tr>
 </table>
@@ -175,11 +175,11 @@ exactly into `BINARY_DOUBLE` columns and give an error for `NUMBER` columns
 
 Dates and times have one fixed form, the same in all drivers of LuaSQL;
 in Oracle, dates and timestamps can have a minus sign for years before
-Christ. A value
-read from a `DATE` or `TIMESTAMP` column can be bound back unchanged. A date
-in another form gives `nil` and a message. A plain string for a `DATE` column
-is converted by Oracle with the session setting `NLS_DATE_FORMAT` instead
-(see the @{03-oracle.md|Oracle topic}), so dates are best bound as `T.date`.
+Christ. A value read from a `DATE` or `TIMESTAMP` column can be bound back
+unchanged. A date in another form gives `nil` and a message. A plain string
+for a `DATE` column is converted by Oracle with the session setting
+`NLS_DATE_FORMAT` instead (see the @{03-oracle.md|Oracle topic}), so dates
+are best bound as `T.date`.
 
 `T.binary` binds the bytes of a string as they are, never converted to a
 character set; `"\0"` and bytes above `0x7F` are kept. A plain string, even
@@ -224,8 +224,8 @@ stmt:close()
 
 If an execute fails while binding in Oracle, e.g. with a date in a wrong
 format, the parameters bound before the error stay bound, already with the
-new values of this call. Call `stmt:reset()`
-if a statement must start from a clean state. The SQLite, the DuckDB, the
+new values of this call. Call `stmt:reset()` if a statement must start from
+a clean state. The SQLite, the DuckDB, the
 Firebird, the PostgreSQL, the MySQL and the ODBC driver check names,
 positions and dates of all parameters before they bind the first one, so
 after such an error nothing of that execute is bound (in DuckDB, only a

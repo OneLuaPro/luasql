@@ -5,7 +5,7 @@
 
 project = 'LuaSQL'
 title = 'LuaSQL Reference'
-description = 'Database access for Lua, for OneLuaPro'
+description = 'Database access for Lua'
 full_description = [[
 LuaSQL connects Lua programs to databases: it opens connections, executes
 SQL statements and reads the results row by row. Start with the

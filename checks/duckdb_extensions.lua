@@ -1,6 +1,6 @@
 -- checks/duckdb_extensions.lua
--- Functional test of the extensions built into luasql.duckdb (OneLuaPro
--- links them statically; none is loaded from the network).
+-- Functional test of the extensions built into luasql.duckdb (linked
+-- statically by CMakeLists.txt; none is loaded from the network).
 --
 --   lua checks/duckdb_extensions.lua [--scenario <name>]...
 --
@@ -95,7 +95,7 @@ parser:option("--scenario", "Only run the named scenario (repeatable),"
    :count("*")
 local args = parser:parse()
 
--- the extensions built into luasql.duckdb of OneLuaPro
+-- the extensions linked into luasql.duckdb by CMakeLists.txt
 local EXPECTED = {
    "aws", "azure", "core_functions", "excel", "fts", "httpfs", "json",
    "mysql_scanner", "odbc_scanner", "parquet", "postgres_scanner",

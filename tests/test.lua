@@ -1000,7 +1000,7 @@ end
 unix_socket = nil
 client_flag = nil
 if driver == "mysql" and luasql.CLIENT_SSL_VERIFY_SERVER_CERT_DISABLE then
-   -- luasql.CLIENT_SSL_VERIFY_SERVER_CERT_DISABLE is an OneLuaPro extension
+   -- luasql.CLIENT_SSL_VERIFY_SERVER_CERT_DISABLE is an addition of this fork
    client_flag = luasql.CLIENT_SSL_VERIFY_SERVER_CERT_DISABLE
 end
 

@@ -4,14 +4,14 @@ checks - functional tests of the drivers
 Purpose
 -------
 
-The scripts in this folder check each driver of LuaSQL for OneLuaPro
+The scripts in this folder check each driver of this fork of LuaSQL
 against a real database, case by case: the functions of the API, the
 handling of errors, transactions, data types, parameters, closing and the
 behavior after a lost connection. They test what the fork adds to LuaSQL
 or changes in it, and they are run after every change to a driver, before
 it is committed.
 
-LuaSQL for OneLuaPro has three kinds of tests:
+The fork has three kinds of tests:
 
   tests/    The test bench of upstream LuaSQL: the common API of all
             drivers. Still in use, extended by the fork.
