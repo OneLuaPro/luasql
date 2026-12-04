@@ -30,6 +30,8 @@ Each driver lists its own differences, those without an error message first, at 
 
 ## Documentation
 
+The documentation is published at [oneluapro.github.io/luasql](https://oneluapro.github.io/luasql/) and built anew on every push to `master`.
+
 The reference and the manual are written for [LDoc](https://github.com/lunarmodules/LDoc): the doc comments in the sources under `src/` describe the API, and [`doc/ldoc/`](doc/ldoc/) holds the topics of the manual, the examples, the configuration and the style. With the CMake option `LUASQL_BUILD_DOC` (on by default) the build generates the HTML and installs it to `share/doc/luasql`; to generate it by hand, run from the root of the repository:
 
 ```CMD

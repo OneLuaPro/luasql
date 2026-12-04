@@ -1,0 +1,79 @@
+# Builds the LDoc documentation (doc/ldoc/config.ld) on every push to master
+# and publishes it on GitHub Pages. Settings of the repository: Pages,
+# Source "GitHub Actions".
+name: Documentation
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deployment at a time; a running one is not cancelled.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  # lunarmodules/LDoc, pinned: newer than the LuaRocks package 1.5.0
+  # (ldoc/markup.lua: fix #405 for multiline markdown, Lua 5.5).
+  LDOC_COMMIT: e1dff24e1c519c96bbf95647c9aeac2dfb3b9ae0
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Lua 5.4 with Penlight and LuaFileSystem from Ubuntu. No LuaRocks
+      # package "markdown": LDoc then uses its built-in markdown, as a
+      # local build does.
+      - name: Install Lua, Penlight and LuaFileSystem
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            lua5.4 lua-penlight lua-filesystem
+
+      - name: Get LDoc
+        run: |
+          git init -q "$RUNNER_TEMP/ldoc"
+          cd "$RUNNER_TEMP/ldoc"
+          git fetch -q --depth 1 https://github.com/lunarmodules/LDoc.git \
+            "$LDOC_COMMIT"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='LDoc %H %cs'
+
+      # Warnings of LDoc go to the log and do not fail the build; an error
+      # of LDoc (exit code not 0) does.
+      - name: Build the documentation
+        shell: bash
+        run: |
+          export LUA_PATH="$RUNNER_TEMP/ldoc/?.lua;$RUNNER_TEMP/ldoc/?/init.lua;;"
+          lua5.4 "$RUNNER_TEMP/ldoc/ldoc.lua" -c doc/ldoc/config.ld \
+            -d "$GITHUB_WORKSPACE/_site" . | tee "$RUNNER_TEMP/ldoc.log"
+          grep -q 'format: using built-in markdown' "$RUNNER_TEMP/ldoc.log"
+          test -f _site/index.html
+
+      - name: Upload the pages
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
