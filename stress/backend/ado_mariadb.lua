@@ -170,6 +170,24 @@ local lostLeak = "MSDASQL with Connector/ODBC keeps about 22 KB per"
    .. " also through ADO without luasql.ado; not with luasql.odbc on the"
    .. " same DSN (probe adoprobe-stress3.lua, 2026-11-25)"
 
+-- Why insertCommit is no measure of the process memory (memoryLimits).
+-- In nightly the phase grew by +4.2 to +11.7 MB (2026-11-25 to
+-- 2026-12-04), its trend over 1024 KB in some runs only (red on
+-- 2026-12-03, in both rounds). Probes of 2026-12-04 found a
+-- growth that happens once, not a leak per commit:
+-- - the loop of INSERT and commit grows in the same range with luacom
+--   alone as with luasql.ado: first 100 000 commits +1916 and +1124 KB
+--   (adoprobe-stress6.lua, variants A and C);
+-- - over 10 rounds of 100 000 commits on one connection only the first
+--   round grows: rounds 2 to 10 +56 and +168 KB;
+-- - in VBScript, ADO over COM without Lua and luacom, the loop is flat:
+--   -40 KB over 100 000 commits (adoprobe-stress7.vbs).
+-- The Lua heap, open tx and the rows of the phase stay judged; the other
+-- phases of transactions are judged.
+local commitHeap = "the process heap grows once by several MB during"
+   .. " the first commits through ADO and luacom; no growth over"
+   .. " 1 000 000 commits (probes adoprobe-stress5/6/7, 2026-12-04)"
+
 return {
    sourceName = sourceName,
    connectArgs = connectArgs,
@@ -195,6 +213,7 @@ return {
       ["connectionLifecycle.envCycle"] = tlsLeak,
       ["connectionLoss.killLoop"] = lostLeak,
       ["threads.laneLoop"] = tlsLeak,
+      ["transactions.insertCommit"] = commitHeap,
    },
    -- Without binds for conn:execute: row k has k * the first %d
    -- characters 'x' (text) or bytes 0xAB (binary string); the second %d

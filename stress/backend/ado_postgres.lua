@@ -122,6 +122,23 @@ local function rowsFrom(count)
    return " FROM generate_series(1, " .. count .. ") AS n"
 end
 
+-- Why insertCommit is no measure of the process memory (memoryLimits).
+-- In nightly the phase grew by +5.6 to +6.5 MB (2026-11-25 to 2026-12-04),
+-- its trend over 1024 KB in some runs only. Probes of 2026-12-04 found a
+-- growth that happens once, not a leak per commit:
+-- - the loop of INSERT and commit grows in the same range with luacom
+--   alone as with luasql.ado: first 100 000 commits +508 and +224 KB
+--   (adoprobe-stress6.lua, variants A and C);
+-- - over 10 rounds of 100 000 commits on one connection only the first
+--   round grows: rounds 2 to 10 -292 and +56 KB;
+-- - in VBScript, ADO over COM without Lua and luacom, the loop is flat:
+--   +36 KB over 100 000 commits (adoprobe-stress7.vbs).
+-- The Lua heap, open tx and the rows of the phase stay judged; the other
+-- phases of transactions are judged.
+local commitHeap = "the process heap grows once by several MB during"
+   .. " the first commits through ADO and luacom; no growth over"
+   .. " 1 000 000 commits (probes adoprobe-stress5/6/7, 2026-12-04)"
+
 return {
    sourceName = sourceName,
    connectArgs = connectArgs,
@@ -139,6 +156,10 @@ return {
    -- session. A phase fails if one grows.
    serverCounters = { transactionCounter },
    transactionCounter = transactionCounter,
+   -- The process memory of this phase is a limit (see above).
+   memoryLimits = {
+      ["transactions.insertCommit"] = commitHeap,
+   },
    -- Without binds for conn:execute: row k has k * the first %d
    -- characters 'x' (text) or bytes 0xAB (bytea); the second %d is the
    -- number of rows. Both are long columns for ADO (adLongVarWChar,
