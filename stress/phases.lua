@@ -47,8 +47,13 @@
 -- trendSamples samples after the warm-up, splits them into trendParts
 -- thirds and judges the median of their robust slopes (trend.lua),
 -- projected onto the measured iterations: the trend. A single step
--- lies in one third, a leak shows in all of them. The Lua heap does not
--- jump; its difference is judged.
+-- lies in one third, a leak shows in all of them. The Lua heap is
+-- judged by its difference. It moves little, but it does jump when the
+-- array of the registry doubles (it grows in powers of two), so a
+-- reference that a driver takes per call and never frees may stay
+-- below its limit for a long time. Each round therefore also counts the
+-- references in use in the registry (registryRefs) and prints the
+-- change as "refs +n"; it is not judged yet.
 --
 -- Every sample starts with two full GC cycles (memoryUsage). Between
 -- them, garbage collects until the automatic GC of Lua frees it, and
@@ -295,58 +300,39 @@ function phases.snapshot(ctx)
    return snapshot
 end
 
--- Prints a note if a server counter grew between two snapshots, with the
--- open cursors that are new in the second one; 'what' names the part of
--- the run, e.g. a scenario. The note tells cursors the DBMS keeps (e.g.
--- recursive SQL) from cursors left open by the driver. Only cursors of
--- a type starting with "OPEN" are listed, those count as open; cached
--- ones are only counted. Open cursors of the first snapshot that are no
--- longer open are listed as well, so the list adds up to the counter.
-function phases.reportGrowth(ctx, before, after, what)
-   local grown = {}
-   for i, counter in ipairs(serverCounters(ctx)) do
-      if after.counters[i] > before.counters[i] then
-         grown[#grown + 1] = string.format("%s %d -> %d", counter.label,
-                                           before.counters[i],
-                                           after.counters[i])
-      end
-   end
-   if #grown == 0 then
-      return
-   end
-   report.print("  note: ", string.format("%s during %s; new open cursors"
-                   .. " of the session:", table.concat(grown, ", "), what),
-                "note")
+-- Judges the server counters of two snapshots, before and after a part
+-- of the run ('what', e.g. a scenario). A counter with idle must be at
+-- its idle value afterwards. Any other counter must not have grown,
+-- except by what the cases of the part accepted and passed on
+-- (ctx.allowedGrowth, keyed by the counter label) and, for the counter
+-- named in backend.dbmsCursors, by the new open cursors that match one
+-- of its patterns: cursors the DBMS opens itself (e.g. recursive SQL).
+-- Cursors that are gone lower the growth, so for that counter, when it
+-- grew, the new cursors that match no pattern (the sync query of the
+-- check aside) must not be more than the cases accepted either.
+-- Growth covered that way is a note of one line. Otherwise the lines
+-- of the failure list the new open cursors (backend.openCursorQuery;
+-- only cursors of a type starting with "OPEN" count as open, cached
+-- ones are only counted) and the open cursors of the first snapshot
+-- that are gone, so the list adds up to the counter. Returns nil, or
+-- the text of the failure.
+function phases.judgeGrowth(ctx, before, after, what)
+   -- New open cursors (the second snapshot minus the first), and those
+   -- of the first snapshot that are gone.
    local seen = {}
    for _, entry in ipairs(before.cursors) do
       seen[entry] = (seen[entry] or 0) + 1
    end
-   -- The sync query of the snapshot is the last statement on the test
-   -- connection, its cursor is closed with the next round trip.
-   local syncQuery = "OPEN: " .. tostring(ctx.backend.singleRowQuery)
-   local function show(entry)
-      report.print("        ", entry .. (entry == syncQuery
-                      and " (sync query of this check)" or ""), "note")
-   end
-   local open, cached = 0, 0
+   local new, cached = {}, 0
    for _, entry in ipairs(after.cursors) do
       if (seen[entry] or 0) > 0 then
          seen[entry] = seen[entry] - 1
       elseif entry:find("^OPEN") then
-         open = open + 1
-         show(entry)
+         new[#new + 1] = entry
       else
          cached = cached + 1
       end
    end
-   if open == 0 then
-      report.print("        ", "none", "note")
-   end
-   if cached > 0 then
-      report.print("        ", string.format("(plus %d cached, not counted)",
-                                                cached), "note")
-   end
-   -- Entries of the first snapshot left in 'seen' are gone now.
    local gone = {}
    for _, entry in ipairs(before.cursors) do
       if (seen[entry] or 0) > 0 and entry:find("^OPEN") then
@@ -354,12 +340,101 @@ function phases.reportGrowth(ctx, before, after, what)
          gone[#gone + 1] = entry
       end
    end
+   -- The sync query of the snapshot is the last statement on the test
+   -- connection, its cursor is closed with the next round trip.
+   local syncQuery = "OPEN: " .. tostring(ctx.backend.singleRowQuery)
+   local dbms = ctx.backend.dbmsCursors
+   local dbmsCount, unmatched = 0, 0
+   for _, entry in ipairs(dbms and new or {}) do
+      local matched = false
+      for _, pattern in ipairs(dbms.patterns) do
+         if entry:find(pattern) then
+            matched = true
+            break
+         end
+      end
+      if matched then
+         dbmsCount = dbmsCount + 1
+      elseif entry ~= syncQuery then
+         unmatched = unmatched + 1
+      end
+   end
+
+   local allowed = ctx.allowedGrowth or {}
+   local covered, failed = {}, {}
+   for i, counter in ipairs(serverCounters(ctx)) do
+      local from, to = before.counters[i], after.counters[i]
+      local text = string.format("%s %d -> %d", counter.label, from, to)
+      if counter.idle then
+         if to ~= counter.idle then
+            failed[#failed + 1] = string.format("%s (idle %d)", text,
+                                                counter.idle)
+         end
+      elseif to > from then
+         local byCases = allowed[counter.label] or 0
+         local isDbms = dbms ~= nil and dbms.counter == counter.label
+         local byDbms = isDbms and dbmsCount or 0
+         local parts = {}
+         if byCases > 0 then
+            parts[#parts + 1] = string.format("%d accepted by its cases",
+                                              byCases)
+         end
+         if byDbms > 0 then
+            parts[#parts + 1] = string.format("%d opened by the DBMS",
+                                              byDbms)
+         end
+         if #parts > 0 then
+            text = text .. " (" .. table.concat(parts, ", ") .. ")"
+         end
+         if to - from > byCases + byDbms then
+            failed[#failed + 1] = text
+         elseif isDbms and ctx.backend.openCursorQuery
+            and unmatched > byCases then
+            -- Gone cursors must not hide one the driver left open.
+            failed[#failed + 1] = string.format("%s, %d new cursor%s not"
+               .. " opened by the DBMS", text, unmatched,
+               unmatched > 1 and "s" or "")
+         else
+            covered[#covered + 1] = text
+         end
+      end
+   end
+   if #failed == 0 then
+      if #covered > 0 then
+         report.print("  note: ", string.format("%s during %s",
+                         table.concat(covered, ", "), what), "note")
+      end
+      return nil
+   end
+
+   local problem = string.format("%s during %s", table.concat(failed, ", "),
+                                 what)
+   report.print("  FAILED: ", problem .. "; new open cursors of the"
+                   .. " session:", "fail")
+   local function show(entry)
+      report.print("        ", entry .. (entry == syncQuery
+                      and " (sync query of this check)" or ""), "fail")
+   end
+   if not ctx.backend.openCursorQuery then
+      report.print("        ", "cannot list open cursors (backend has no"
+                      .. " openCursorQuery)", "fail")
+   elseif #new == 0 then
+      report.print("        ", "none", "fail")
+   end
+   for _, entry in ipairs(new) do
+      show(entry)
+   end
+   if cached > 0 then
+      report.print("        ", string.format("(plus %d cached, not counted)",
+                                                cached), "fail")
+   end
    if #gone > 0 then
-      report.print("        ", "no longer open:", "note")
+      report.print("        ", "no longer open:", "fail")
       for _, entry in ipairs(gone) do
          show(entry)
       end
    end
+   return problem
 end
 
 -- Returns the memory of this process in KB (see memory.lua; nil if it
@@ -371,6 +446,23 @@ local function memoryUsage()
    return memory.processKb(), collectgarbage("count")
 end
 
+-- The references in use in the Lua registry (luaL_ref): its length minus
+-- the slots on its free list. In Lua 5.5 the head of the free list is
+-- registry[1], and each free slot holds the index of the next one (0
+-- ends it). A driver that takes a reference per call and never frees it
+-- grows this count; the Lua heap shows it only when the array of the
+-- registry doubles.
+local function registryRefs()
+   local registry = debug.getregistry()
+   local length = rawlen(registry)
+   local free, slot = 0, rawget(registry, 1)
+   while math.type(slot) == "integer" and slot > 0 and free < length do
+      free = free + 1
+      slot = rawget(registry, slot)
+   end
+   return length - free
+end
+
 -- Memory change for the output, rounded to whole KB; never "-0".
 local function signedKb(kb)
    return string.format("%+d KB", math.floor(kb + 0.5))
@@ -380,9 +472,10 @@ end
 -- measures the memory; 'round' names the round in error messages.
 -- Returns a table with processBefore and processAfter (nil if the
 -- memory of the process cannot be measured), luaBefore, luaAfter,
--- trendKb (nil with too few samples) and measured (the iterations
--- after the warm-up); only notMeasured = true if all iterations are
--- warm-up. Raises an error on failure.
+-- refsBefore, refsAfter (registryRefs), trendKb (nil with too few
+-- samples) and measured (the iterations after the warm-up); only
+-- notMeasured = true if all iterations are warm-up. Raises an error on
+-- failure.
 local function measureRound(ctx, phase, count, round)
    local shared
    if phase.setup then
@@ -422,6 +515,7 @@ local function measureRound(ctx, phase, count, round)
       if not result.notMeasured then
          if i == warmup then
             result.processBefore, result.luaBefore = memoryUsage()
+            result.refsBefore = registryRefs()
             addSample(i, result.processBefore)
          elseif i > warmup and i < count
             and (i - warmup) % interval == 0 then
@@ -439,6 +533,7 @@ local function measureRound(ctx, phase, count, round)
    -- first one may keep another one reachable until the second, e.g. a
    -- cursor keeps its prepared statement alive.
    result.processAfter, result.luaAfter = memoryUsage()
+   result.refsAfter = registryRefs()
    addSample(count, result.processAfter, true)
    if result.processBefore and samples >= minTrendSamples then
       result.trendKb = trend.partSlope(xs, ys, samples, trendParts)
@@ -556,6 +651,13 @@ local function runPhase(ctx, phase, count, sid)
    end
    local last = second or first
    parts[#parts + 1] = "lua " .. signedKb(last.luaAfter - last.luaBefore)
+   -- Printed only, not judged yet.
+   local refs = string.format("refs %+d", first.refsAfter - first.refsBefore)
+   if second then
+      refs = refs .. string.format(", second round %+d",
+                                   second.refsAfter - second.refsBefore)
+   end
+   parts[#parts + 1] = refs
    return table.concat(parts, ", "), limitReason
 end
 

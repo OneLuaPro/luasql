@@ -45,6 +45,8 @@ Like the LOB phases of [`cursorLifecycle`](cursorLifecycle.md), `lobMidLoop` fir
 
 A kill of the session in the middle of a prefetched result is part of scenario [`connectionLoss`](connectionLoss.md).
 
+What `maxValue` and `lobErrorMidBlock` accept as left open (the cursor of the failed execute, the temporary LOBs of a failing block) they pass on to the run as accepted growth, the number they measured; the run judges the server counters over the whole scenario and does not count that growth (see [How Leaks Are Found](../README.md#how-leaks-are-found)).
+
 ## Oracle
 
 The round trips are the statistic `SQL*Net roundtrips to/from client` in `v$sesstat`. Prefetch 1 is the default of OCI (Oracle Call Interface), 100 the default of `luasql.oci8`, 2 147 483 647 the largest value OCI accepts. The round trip checks leave a wide margin: in SQL*Plus, 200 rows with one row per fetch took 103 round trips, with 100 rows per fetch about 5 including the queries of the statistic itself.

@@ -24,7 +24,8 @@
 --                    error of backend.prefetchLimits (the client
 --                    library cannot allocate the buffer), a limit; no
 --                    temporary LOB and at most the cursor of the failed
---                    execute may stay
+--                    execute may stay; that cursor is passed on to the
+--                    runner as accepted growth (ctx.allowedGrowth)
 --   errorMidBlock    a row in the middle of the result fails: the rows
 --                    before it, then an error, nothing left open; rows
 --                    of the failing block that do not come are the
@@ -74,7 +75,9 @@
 --                    errorMidBlock; temporary LOBs that
 --                    the failing block leaves on the server are the
 --                    limit backend.prefetchLimits.lobErrorTemps, at most
---                    prefetch - 1, none with prefetch 0 and 1
+--                    prefetch - 1, none with prefetch 0 and 1; those
+--                    left are passed on to the runner as accepted
+--                    growth (ctx.allowedGrowth)
 --   blockTakesValue  as stmtTakesValue, over rows with a JSON column
 --                    (a client library may fetch such results in
 --                    blocks of its own)
@@ -347,6 +350,15 @@ local function expectCounters(ctx, before, what, allowed)
    return growth
 end
 
+-- Passes growth of a server counter that a case accepted on to the
+-- runner, which judges the counters over the whole scenario
+-- (phases.judgeGrowth): the growth measured, not the allowance.
+local function acceptGrowth(ctx, label, grown)
+   if label and grown and grown > 0 then
+      ctx.allowedGrowth[label] = (ctx.allowedGrowth[label] or 0) + grown
+   end
+end
+
 -- An error message without the white space at its end.
 local function trimmed(err)
    return (tostring(err):gsub("%s+$", ""))
@@ -471,6 +483,9 @@ local function maxValueCase(ctx)
       allowed[limits.cursorCounter] = 1
    end
    local growth = expectCounters(ctx, before, problem, allowed)
+   if limits.memoryCursor then
+      acceptGrowth(ctx, limits.cursorCounter, growth[limits.cursorCounter])
+   end
    if limits.memoryCursor and growth[limits.cursorCounter] == 1 then
       return "limit", limits.memory .. "; " .. limits.memoryCursor
    end
@@ -1091,6 +1106,7 @@ local function lobErrorMidBlockCase(ctx)
       local grown = tempCounter and growth[tempCounter] or 0
       if grown > 0 then
          kept[#kept + 1] = string.format("%d with prefetch %d", grown, value)
+         acceptGrowth(ctx, tempCounter, grown)
       end
       short[#short + 1] = lostRows(limits, rows, value)
    end)
@@ -1354,6 +1370,8 @@ function prefetch.run(ctx)
       adminConn = ctx.adminConn,
       types = ctx.driver.type,
       defaultPrefetch = default,
+      -- Shared with the runner (acceptGrowth).
+      allowedGrowth = ctx.allowedGrowth or {},
    }
    if ctx.adminConn and backend.roundTripQuery then
       local ok, sid = pcall(phases.sessionId, pfCtx)

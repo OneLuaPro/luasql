@@ -549,12 +549,25 @@ return {
    -- Any DDL; txDdlUndo is DDL as well.
    txDdl = "CREATE TABLE luastress_txddl (x NUMBER)",
    txDdlUndo = "DROP TABLE IF EXISTS luastress_txddl PURGE",
-   -- Open transactions of session %d, an extra server counter of the
-   -- transaction phases.
-   -- Open cursors of session %d by type and text; the runner shows the
-   -- new ones when the server counters grew during a scenario.
+   -- Open cursors of session %d by type and text; the runner lists the
+   -- new ones when a server counter grew during a scenario.
    openCursorQuery = "SELECT cursor_type, sql_text FROM v$open_cursor"
       .. " WHERE sid = %d ORDER BY cursor_type, sql_text",
+   -- Cursors the server opens itself in the test session; a new one that
+   -- matches does not count as growth of the counter (phases.judgeGrowth).
+   -- Matched against "<type>: <text>" of openCursorQuery:
+   --   OPEN-RECURSIVE: internal SQL of the server, e.g. on SYS.PROPS$
+   --     after the first DDL of a session, or table_1_ff_<hex>_...
+   --   OPEN: table_304_11_<hex>_... (hex parts): the access of the server
+   --     to the LOBs of a table, opened at the first LOB read from it
+   -- A cursor the driver leaves open shows as OPEN: with its own SQL text
+   -- and is never matched.
+   dbmsCursors = {
+      counter = "open cursors",
+      patterns = { "^OPEN%-RECURSIVE:", "^OPEN: table_%x+_%x+_%x+_" },
+   },
+   -- Open transactions of session %d, an extra server counter of the
+   -- transaction phases.
    transactionCounter = {
       label = "open tx",
       query = "SELECT COUNT(*) FROM v$transaction t"

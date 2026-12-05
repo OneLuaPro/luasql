@@ -273,19 +273,23 @@ local function runScenario(name, options, session)
       testConn = session.testConn,
       adminConn = session.adminConn,
       driver = session.driver,
+      -- Growth of server counters the cases accepted, by counter label
+      -- (phases.judgeGrowth).
+      allowedGrowth = {},
    }
-   -- Server counters before and after the scenario: a note shows what a
-   -- scenario left open, also one without leak phases.
+   -- Server counters before and after the scenario: what the scenario
+   -- left open fails it, also one without leak phases.
    local snapOk, before = pcall(phases.snapshot, ctx)
    -- Key of backend.memoryLimits.
    phases.scenario = name
    local ok, result, err = xpcall(scenario.run, debug.traceback, ctx)
    phases.scenario = nil
+   local leftOpen
    if snapOk and before then
       local after
       snapOk, after = pcall(phases.snapshot, ctx)
       if snapOk then
-         phases.reportGrowth(ctx, before, after, name)
+         leftOpen = phases.judgeGrowth(ctx, before, after, name)
       else
          before = after
       end
@@ -300,14 +304,24 @@ local function runScenario(name, options, session)
    if not ok then
       report.print("  ERROR: ", "error in the scenario: " .. tostring(result),
                    "fail")
+      -- What the scenario left open is a failure, which wins.
+      if leftOpen then
+         return false
+      end
       return "error"
    end
    if result == "skipped" then
       report.print("  ", "skipped: " .. tostring(err), "skip")
+      if leftOpen then
+         return false
+      end
       return noVerdict and "error" or "skipped"
    end
    if not result then
       report.print("  FAILED: ", err, "fail")
+      return false
+   end
+   if leftOpen then
       return false
    end
    if noVerdict then
