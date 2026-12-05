@@ -32,7 +32,8 @@
 --             connection (fewer iterations, it is DDL); checks open
 --             cursors and memory on the path of the warning
 --
--- Skipped if the backend has no warning statements.
+-- Each case and the phase run where the backend has their statements
+-- (needs); the scenario is skipped if it has none of them.
 
 local dbutil = require("dbutil")
 local phases = require("phases")
@@ -244,13 +245,18 @@ local function nullAggregatePreparedCase(ctx)
    return nullAggregate(ctx, true)
 end
 
+-- Statements of the compile error cases and of the phase.
+local compileErrorKeys = { "warnProcCreate", "warnProcDrop", "warnProcStatus" }
+
 local caseList = {
-   { name = "compileErrorExecute", run = compileErrorExecuteCase },
+   { name = "compileErrorExecute", run = compileErrorExecuteCase,
+     needs = compileErrorKeys },
    { name = "compileErrorPrepared", run = compileErrorPreparedCase,
-     usesPrepare = true },
-   { name = "nullAggregateExecute", run = nullAggregateExecuteCase },
+     usesPrepare = true, needs = compileErrorKeys },
+   { name = "nullAggregateExecute", run = nullAggregateExecuteCase,
+     needs = { "nullAggregateQuery" } },
    { name = "nullAggregatePrepared", run = nullAggregatePreparedCase,
-     usesPrepare = true },
+     usesPrepare = true, needs = { "nullAggregateQuery" } },
    { name = "passwordGrace", run = passwordGraceCase, needsAdmin = true,
      needs = { "graceProfileCreate", "graceProfileDrop", "graceUser",
                "graceUserCreate", "graceUserGrant", "graceUserDrop",
@@ -326,8 +332,18 @@ local function warnLoopStep(ctx)
 end
 
 local phaseList = {
-   { name = "warnLoop", step = warnLoopStep },
+   { name = "warnLoop", step = warnLoopStep, needs = compileErrorKeys },
 }
+
+-- The first key of a list that the backend does not have, or nil.
+local function missingKey(backend, keys)
+   for _, key in ipairs(keys) do
+      if backend[key] == nil then
+         return key
+      end
+   end
+   return nil
+end
 
 -- ctx: tier, driver, backend, testConn, adminConn (may be nil),
 -- openUserConnection
@@ -335,13 +351,15 @@ local phaseList = {
 -- error message.
 function warnings.run(ctx)
    local backend = ctx.backend
-   for _, key in ipairs({ "warnProcCreate", "warnProcDrop",
-                          "warnProcStatus", "nullAggregateQuery",
-                          "warningErrors" }) do
-      if backend[key] == nil then
-         report.print("  ", "skipped: backend has no " .. key, "skip")
-         return true
-      end
+   local any = false
+   for _, case in ipairs(caseList) do
+      any = any or missingKey(backend, case.needs) == nil
+   end
+   if not any then
+      report.print("  ", "skipped: backend has no warning statements"
+                   .. " (warnProcCreate, nullAggregateQuery, graceUser)",
+                   "skip")
+      return true
    end
    local count = iterations[ctx.tier]
    if not count then
@@ -356,17 +374,30 @@ function warnings.run(ctx)
       openUserConnection = ctx.openUserConnection,
    }
 
+   local runnable = {}
+   for _, phase in ipairs(phaseList) do
+      local missing = missingKey(backend, phase.needs)
+      if missing then
+         report.print("  ", string.format("%-14s skipped: backend has no"
+                         .. " %s", phase.name, missing), "skip")
+      else
+         runnable[#runnable + 1] = phase
+      end
+   end
+
    local casesOk, failed, limits = pcall(runCases, warnCtx)
    local phasesOk, phasesResult, phasesErr
    if casesOk then
       phasesOk, phasesResult, phasesErr = pcall(phases.run, warnCtx,
-                                                phaseList, count)
+                                                runnable, count)
    end
 
-   local ok, err = dbutil.exec(ctx.testConn, backend.warnProcDrop)
-   if not ok then
-      report.print("  warning: ", "cannot drop warning procedure: " .. err,
-                   "note")
+   if backend.warnProcDrop then
+      local ok, err = dbutil.exec(ctx.testConn, backend.warnProcDrop)
+      if not ok then
+         report.print("  warning: ", "cannot drop warning procedure: "
+                      .. err, "note")
+      end
    end
 
    if not casesOk then

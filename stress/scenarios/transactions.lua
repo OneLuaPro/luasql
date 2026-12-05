@@ -12,6 +12,10 @@
 --   manualCommit         visible after commit()
 --   manualRollback       gone after rollback()
 --   enableAutocommit     setautocommit(true) with an open transaction
+--                        rolls it back (B9 rule 4): the row is gone in
+--                        the own session and in another one, and the
+--                        transaction counter (backend.transactionCounter)
+--                        sees none of the test session
 --   autocommitNoTx       autocommit on, no transaction: commit() and
 --                        rollback() return true (B9 rule 1)
 --   sqlBeginCommit       autocommit on, a transaction begun by SQL
@@ -30,7 +34,9 @@
 --                        (backend.transactionLimits.errorAborts): then
 --                        commit() must give false and a message
 --   errorThenRollback    rollback() after a failed statement undoes all
---   ddlCommits           DDL with an open transaction
+--   ddlCommits           DDL with an open transaction keeps it open; a
+--                        limit only with transactionLimits.ddlCommits
+--                        (a DBMS that commits at DDL), else it fails
 --   savepoint            rollback to a savepoint; a limit if the
 --                        rollback fails with the error of
 --                        backend.transactionLimits.savepoint (a client
@@ -219,14 +225,28 @@ local function manualRollback(ctx)
    end
 end
 
--- Turning autocommit on either commits or rolls back the open
--- transaction; rolling back loses the changes without a message.
+-- B9 rule 4: turning autocommit on rolls back the open transaction in
+-- all drivers. The row is gone in the own session and in another one,
+-- and the transaction counter sees no open transaction of the test
+-- session (both only with the admin connection, the counter only where
+-- the backend has one).
 local function enableAutocommit(ctx)
    setAutocommit(ctx.testConn, false)
    insertRow(ctx, ctx.testConn, 1)
    setAutocommit(ctx.testConn, true)
-   if countOwn(ctx, 1) == 0 then
-      return "limit", ctx.backend.transactionLimits.enableAutocommit
+   expect(countOwn(ctx, 1) == 0,
+          "row of the open transaction still there after"
+             .. " setautocommit(true)")
+   if not ctx.adminConn then
+      return
+   end
+   expect(countOther(ctx, 1) == 0,
+          "row visible to another session after setautocommit(true)")
+   local counter = ctx.backend.transactionCounter
+   if counter then
+      local open = phases.readCounter(ctx, counter, phases.sessionId(ctx))
+      expect(open == 0, string.format("%s is %d after setautocommit(true),"
+                .. " expected 0", counter.label, open))
    end
 end
 
@@ -376,6 +396,9 @@ local function errorThenRollback(ctx)
    expect(countOwn(ctx, 1) == 0, "row still there after rollback")
 end
 
+-- DDL with an open transaction, then rollback(): the row must be gone.
+-- A DBMS that commits at DDL is the limit transactionLimits.ddlCommits;
+-- without the key the case fails.
 local function ddlCommits(ctx)
    local conn = ctx.testConn
    setAutocommit(conn, false)
@@ -384,7 +407,9 @@ local function ddlCommits(ctx)
    rollback(conn)
    exec(conn, ctx.backend.txDdlUndo, "undo DDL")
    if countOwn(ctx, 1) == 1 then
-      return "limit", ctx.backend.transactionLimits.ddlCommits
+      local reason = (ctx.backend.transactionLimits or {}).ddlCommits
+      expect(reason ~= nil, "DDL committed the open transaction")
+      return "limit", reason
    end
 end
 

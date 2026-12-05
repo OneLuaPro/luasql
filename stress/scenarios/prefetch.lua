@@ -27,7 +27,10 @@
 --                    execute may stay
 --   errorMidBlock    a row in the middle of the result fails: the rows
 --                    before it, then an error, nothing left open; rows
---                    of the failing block that do not come are a limit
+--                    of the failing block that do not come are the
+--                    limit backend.prefetchLimits.errorBlock, fewer
+--                    than the prefetch value; without the key, or more
+--                    rows lost, it fails
 --   closeMidBlock    a cursor closed in the middle of a prefetched
 --                    block, then the same prepared statement executed
 --                    again: the full result from its first row
@@ -67,7 +70,8 @@
 --                    switches it on
 --   lobErrorMidBlock as errorMidBlock, with a temporary CLOB in every
 --                    row: the rows before the error with their number
---                    and a value, then the error; temporary LOBs that
+--                    and a value, then the error, lost rows as in
+--                    errorMidBlock; temporary LOBs that
 --                    the failing block leaves on the server are the
 --                    limit backend.prefetchLimits.lobErrorTemps, at most
 --                    prefetch - 1, none with prefetch 0 and 1
@@ -465,9 +469,27 @@ local function maxValueCase(ctx)
    return "limit", limits.memory
 end
 
+-- Rows lost before the error in row errorRow, after rows came with the
+-- prefetch value: none is a pass (nil). Lost rows are the limit
+-- prefetchLimits.errorBlock (limits) only if fewer than the prefetch
+-- value, at most the block that contains the failing row; then returns
+-- the text for the limit. Without the key, or more rows lost, raises.
+local function lostRows(limits, rows, value)
+   local lost = errorRow - 1 - rows
+   if lost == 0 then
+      return nil
+   end
+   expect(limits.errorBlock ~= nil, string.format("%d rows lost before the"
+             .. " error in row %d with prefetch %d", lost, errorRow, value))
+   expect(lost < value, string.format("%d rows lost before the error in"
+             .. " row %d with prefetch %d, more than one block", lost,
+             errorRow, value))
+   return string.format("%d with prefetch %d", rows, value)
+end
+
 -- A row that fails in the middle of the result: the rows before it
--- with the right values, then an error, never a normal end. Fewer rows
--- than errorRow - 1 are the limit backend.prefetchLimits.errorBlock.
+-- with the right values, then an error, never a normal end. Rows lost
+-- before it: see lostRows.
 local function errorMidBlockCase(ctx)
    local limits = ctx.backend.prefetchLimits or {}
    local sql = string.format(ctx.backend.prefetchErrorLiteral, errorRow,
@@ -499,15 +521,12 @@ local function errorMidBlockCase(ctx)
          pcall(cur.close, cur)
       end
       expectCounters(ctx, before, "after the error")
-      if rows < errorRow - 1 then
-         short[#short + 1] = string.format("%d with prefetch %d", rows,
-                                           value)
-      end
+      short[#short + 1] = lostRows(limits, rows, value)
    end)
    if #short > 0 then
       return "limit", string.format("%s; rows before the error in row %d: %s",
-                                    limits.errorBlock or "rows lost",
-                                    errorRow, table.concat(short, ", "))
+                                    limits.errorBlock, errorRow,
+                                    table.concat(short, ", "))
    end
 end
 
@@ -1065,17 +1084,13 @@ local function lobErrorMidBlockCase(ctx)
       if grown > 0 then
          kept[#kept + 1] = string.format("%d with prefetch %d", grown, value)
       end
-      if rows < errorRow - 1 then
-         short[#short + 1] = string.format("%d with prefetch %d", rows,
-                                           value)
-      end
+      short[#short + 1] = lostRows(limits, rows, value)
    end)
    local reasons = {}
    if #short > 0 then
       reasons[#reasons + 1] = string.format(
          "%s; rows before the error in row %d: %s",
-         limits.errorBlock or "rows lost", errorRow,
-         table.concat(short, ", "))
+         limits.errorBlock, errorRow, table.concat(short, ", "))
    end
    if #kept > 0 then
       reasons[#reasons + 1] = string.format("%s; temporary LOBs left: %s",

@@ -51,9 +51,11 @@
 --   fullPrepared    a prepared insert fails, fails again, and works once
 --                   there is space again
 --   fullCommit      with autocommit off: after a full error, commit()
---                   gives true, or false and a message if the DBMS has
---                   ended the transaction itself; a row written next is
---                   gone after rollback(), a transaction is open again
+--                   gives false and a message if the DBMS has ended the
+--                   transaction itself (backend.rolledBackHint), else
+--                   true, and the rows written before the error stay;
+--                   a row written next is gone after rollback(), a
+--                   transaction is open again
 --   fullKeepsTx     with autocommit off: a row written after a full
 --                   error, before commit() or rollback(), is gone after
 --                   rollback()
@@ -792,29 +794,47 @@ end
 
 -- Fills the table in a transaction. If the DBMS ends the transaction at
 -- the error of a single row insert (SQLite), the driver must say so at
--- the end of the message (backend.rolledBackHint).
+-- the end of the message (backend.rolledBackHint). Returns the id of the
+-- failing row.
 local function fillUpInTransaction(ctx, stmt)
-   local _, err = fillUp(ctx, stmt)
+   local failing, err = fillUp(ctx, stmt)
    local hint = ctx.backend.rolledBackHint
    if hint then
       expect(tostring(err):find(hint, 1, true) ~= nil, "insert: the message"
              .. " does not say that the transaction was rolled back: "
              .. tostring(err))
    end
+   return failing
 end
 
--- commit() after a full error in a transaction: true, or false and a
--- message if the DBMS has ended the transaction itself (SQLite rolls it
--- back after a single row insert fails). With autocommit off, the
--- driver must then be in a transaction again.
+-- commit() after a full error in a transaction. If the DBMS has ended
+-- the transaction itself (backend.rolledBackHint; SQLite rolls it back
+-- after a single row insert fails), there is nothing to commit: false
+-- and a message (B1a). Otherwise the transaction goes on: true, and the
+-- rows written before the error are committed, so they stay after a
+-- rollback (the fill steps write ids from 1 too, so at least one row
+-- with the id of the last single row). With autocommit off, the driver
+-- must then be in a transaction again.
 local function fullCommit(ctx)
    inTransaction(ctx, function(stmt)
-      fillUpInTransaction(ctx, stmt)
+      local failing = fillUpInTransaction(ctx, stmt)
       local ok, err = ctx.testConn:commit()
-      expect(ok == true or (ok == false and type(err) == "string"),
-             "commit after the error: " .. tostring(ok) .. ", "
-                .. tostring(err))
+      if ctx.backend.rolledBackHint then
+         expect(ok == false and type(err) == "string" and err ~= "",
+                "commit after the transaction was rolled back: expected"
+                   .. " false and a message, got " .. tostring(ok) .. ", "
+                   .. tostring(err))
+      else
+         expect(ok == true, "commit after the error: " .. tostring(ok)
+                .. ", " .. tostring(err))
+      end
       expectRolledBack(ctx, stmt, -1, "insert after the commit")
+      if not ctx.backend.rolledBackHint and failing > 1 then
+         rollback(ctx.testConn)
+         expect(countFull(ctx, failing - 1) >= 1, string.format("row %d,"
+                   .. " written before the error, is gone after commit()"
+                   .. " and rollback()", failing - 1))
+      end
    end)
 end
 

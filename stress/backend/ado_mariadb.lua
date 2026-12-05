@@ -262,7 +262,10 @@ return {
    -- Used by the connection loss scenario: kill the session of thread
    -- %d on the admin connection (MariaDB has no serial number;
    -- serialQuery only gives the thread back, and killSession ignores
-   -- it); the errors after the kill (see above).
+   -- it); the errors after the kill (see above). Only the first failed
+   -- call on a killed connection must match; later calls on it may give
+   -- any message (connectionLoss), so the text of E_FAIL in another
+   -- language of Windows needs no pattern.
    killSession = "KILL CONNECTION %d",
    serialQuery = "SELECT %d",
    liveSessionCountQuery = sessionCountQuery,
@@ -398,8 +401,6 @@ return {
          .. " by SQL is undefined as in ODBC; luasql.ado does not manage a"
          .. " transaction begun by SQL in autocommit mode: begin one with"
          .. " setautocommit(false)",
-      enableAutocommit = "setautocommit(true) rolls back an open"
-         .. " transaction (luasql.ado, as the other drivers of LuaSQL)",
       ddlCommits = "MariaDB commits an open transaction implicitly at"
          .. " DDL, also with autocommit off",
    },

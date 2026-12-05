@@ -587,7 +587,7 @@ Exit codes: 0 all scenarios passed (limits do not count), 1 a scenario or the cl
 - **`LuaSQL: luasql.ado needs luacom with SetConversion`** before the first scenario: the luacom found is older than OneLuaPro/luacom `ca4d26a`.
 - **`LuaSQL: luasql.ado needs luacom.config.abort_on_error = true`**: something set this option of luacom to `false` in the process, e.g. through `LUA_INIT`.
 - **`Data source name not found`**, **`Error: SqlState=08001`**, **`Access denied for user ...`**: as for [ODBC](#odbc-1); the DSN must exist in the ODBC administrator of the bitness of the Lua interpreter.
-- **Messages in German or another language:** ADO's own errors (e.g. an empty command text) and the Driver Manager speak the language of Windows; the patterns of the suite do not depend on it.
+- **Messages in German or another language:** ADO's own errors (e.g. an empty command text) and the Driver Manager speak the language of Windows. In `connectionLoss` only the first failed call after a kill must match a pattern of the backend (`lostConnectionErrors`); later calls on the same connection may give any message, so the language of Windows does not matter there.
 
 ## Scenarios
 
@@ -647,7 +647,6 @@ Tested with Oracle AI Database 26ai Free 23.26.3 on Windows 10, with the `luasql
 | `params`       | `failedBindKeeps`                                            | a failed execute keeps the bindings made before the error (OCI binds one by one) |
 | `prefetch`     | `maxValue`                                                   | with prefetch 2147483647, OCI cannot allocate the buffer (`ORA-01019`): it allocates it for the full prefetch value at every query, independent of the size of the result; the server cursor of the failed execute stays open until the session ends |
 | `prefetch`     | `errorMidBlock`                                              | if a row of a result fails, OCI drops the prefetched rows of the block that contains it: fewer rows come before the error, e.g. 100 instead of 149 with prefetch 100 |
-| `transactions` | `enableAutocommit`                                           | `setautocommit(true)` rolls back an open transaction         |
 | `transactions` | `ddlCommits`                                                 | Oracle commits an open transaction implicitly at DDL (Data Definition Language), also with autocommit off |
 | `dataTypes`    | `int2pow63`, `floatPi`, `floatSum`, `bdoubleBind`            | number binds keep 15 significant digits (`SQLT_FLT`, `DBL_DIG`); bind integers as `luasql.type.int` |
 | `dataTypes`    | `nanNumber`                                                  | `NUMBER` has no NaN (Not a Number), `ORA-03087`              |
@@ -699,7 +698,6 @@ Tested with SQLite 3.53.4 and the `luasql.sqlite3` of this fork, on Linux and Wi
 | `params`       | `neverBound`, `resetClears`, `resetOpenCursor` | a placeholder that never got a value is NULL in SQLite, also after `stmt:reset()`; Oracle reports `ORA-01008`                          |
 | `concurrency`  | `readConsistency`                            | in the rollback journal a commit waits until the readers of other connections are done: an open cursor makes a writer fail with `database is locked`; WAL mode does not |
 | `concurrency`  | `lockNowait`                                 | SQLite locks the whole database for a write transaction, not single rows                                                               |
-| `transactions` | `enableAutocommit`                           | `setautocommit(true)` rolls back an open transaction                                                                                   |
 | `dataTypes`    | `date`, `leapDay`, `dateMin`, `dateOld`, `timestamp`, `timeInDate`, `rowsTimestamp`, `rowsColumnsNa` | SQLite has no date type: `luasql.sqlite3` binds dates and times as text, which comes back as bound, e.g. `2026-10-19` instead of `2026-10-19 00:00:00` |
 | `dataTypes`    | `dateBc`, `tsBc`                             | `luasql.sqlite3` takes years 0000 to 9999, the range of the date functions of SQLite                                                   |
 | `dataTypes`    | `booleanColumn`, `booleanFalse`, `plainTrue`, `plainFalse`, `booleanFetchNa` | SQLite has no boolean type: `true` and `false` are bound as 1 and 0                                    |
@@ -742,10 +740,9 @@ Tested with PostgreSQL 18.7 on Windows 10, server and client in the same VM (VMw
 
 | Limit | Scenario, case | Reason |
 | ---- | ---- | ---- |
-| `endAfterKill` | `connectionLoss`, `killThenAutocommit` | After a kill, `conn:rollback()` and `conn:setautocommit(true)` return `true`, once the commit with open work has failed, as `luasql.postgres` documents: the server rolls back the transaction of a lost connection. |
+| `endAfterKill` | `connectionLoss`, `killThenAutocommit` | After a kill, `conn:rollback()` and `conn:setautocommit(true)` return `true`, once the commit with open work has failed, as `luasql.postgres` documents: the server rolls back the transaction of a lost connection. Only these calls (`calls`); a later `conn:commit()` must give `false` and a message. |
 | `conflictAborts` | `concurrency`, `lockNowait` | An error aborts the transaction in PostgreSQL, also a lock that is not free: every further statement fails until it is rolled back. |
 | `deadlock` | `threads`, `deadlock` | The deadlock error aborts the transaction of the victim: its first update is no longer readable, every statement fails until the rollback. |
-| `enableAutocommit` | `transactions`, `enableAutocommit` | `conn:setautocommit(true)` rolls back an open transaction (`luasql.postgres`, as `luasql.oci8`, `luasql.sqlite3`, `luasql.duckdb` and `luasql.firebird`). |
 | `errorAborts` | `transactions`, `errorKeepsWork` | An error in a statement aborts the whole transaction: every further statement fails, `commit()` rolls back and gives `false`. |
 | types | `dataTypes`, 50 cases | Column `n` is `double precision` (integers above 2^53, 1e200), timestamps without the zeros at the end of the fraction and with time zone in the time zone of the session, years before Christ written as `0044 ... BC` and not accepted by `luasql.postgres`, `luasql.type.time` not taken as a timestamp, no booleans in numbers, the length of `varchar(n)` and `char(n)` in characters, no zero byte in text, no length limit of `bytea`, duplicate keys in `json`; the list is in [`doc/dataTypes-postgres.md`](doc/dataTypes-postgres.md). |
 
@@ -782,9 +779,8 @@ Tested with MariaDB 12.3.4 on Windows and the `luasql.mysql` of this fork, a bui
 
 | Limit | Scenario, case | Reason |
 | ---- | ---- | ---- |
-| `endAfterKill` | `connectionLoss`, `killThenAutocommit` | After a kill, `conn:rollback()` and `conn:setautocommit(true)` return `true`, once the commit with open work has failed: the server rolls back the transaction of a lost connection. |
+| `endAfterKill` | `connectionLoss`, `killThenAutocommit` | After a kill, `conn:rollback()` and `conn:setautocommit(true)` return `true`, once the commit with open work has failed: the server rolls back the transaction of a lost connection. Only these calls (`calls`); a later `conn:commit()` must give `false` and a message. |
 | `deadlock` | `threads`, `deadlock` | InnoDB rolls back the whole transaction of the victim of a deadlock, which frees its locks: the other session gets its row at once, and the commit of the victim returns `false`. |
-| `enableAutocommit` | `transactions`, `enableAutocommit` | `setautocommit(true)` of `luasql.mysql` rolls back an open transaction. |
 | `ddlCommits` | `transactions`, `ddlCommits` | MariaDB commits an open transaction implicitly at DDL, also with autocommit off. |
 | types | `dataTypes`, 22 cases | Column `n` is `DOUBLE` (integers above 2^53, 1e200), no NaN and no infinity in `DOUBLE`, no years before Christ in `luasql.mysql`, `luasql.type.time` in a `DATETIME` with the current date, `BOOLEAN` read as an integer, the length of `VARCHAR(n)` in characters, `CHAR` read without the spaces at the end, duplicate keys in `JSON`; the list is in [`doc/dataTypes-mysql.md`](doc/dataTypes-mysql.md). |
 
@@ -816,7 +812,6 @@ Tested with DuckDB 1.5.6 on Windows 10, a static build of `luasql.duckdb`. Tier 
 | Scenario       | Test                                         | Limitation                                                                                                                             |
 | -------------- | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `concurrency`  | `lockNowait`                                 | a conflict with another transaction aborts the transaction of B: every further statement fails until it is rolled back                 |
-| `transactions` | `enableAutocommit`                           | `setautocommit(true)` rolls back an open transaction                                                                                   |
 | `transactions` | `errorKeepsWork`                             | an error in a statement aborts the whole transaction: every further statement fails, `commit()` rolls back and gives `false` and a message |
 | `volume`       | `bulkInsert`, `lobInsert`, `bigRollback` (process memory) | DuckDB keeps the rows of the growing table, and those of the open transaction until the rollback, in the process          |
 | `dataTypes`    | `int2pow53plus1`, `plainInt53plus1`, `intMax`, `plainIntMax` | column `n` is `DOUBLE` (`DECIMAL`, the exact type of DuckDB, is read as text by `luasql.duckdb`): integers above 2^53 lose digits |
@@ -863,10 +858,9 @@ Tested with Firebird 5.0.4 (SuperServer) on Windows 10 and the `luasql.firebird`
 
 | Limit | Scenario, case | Reason |
 | ---- | ---- | ---- |
-| `enableAutocommit` | `transactions`, `enableAutocommit` | `conn:setautocommit(true)` rolls back an open transaction (`luasql.firebird`, as `luasql.oci8`, `luasql.sqlite3` and `luasql.duckdb`). |
 | types | `dataTypes`, 27 cases | Column `n` is `DOUBLE PRECISION` (integers above 2^53, 1e200), `TIMESTAMP` with 4 digits of a second (also in column `d`, which is a `TIMESTAMP`), no years before Christ, `luasql.type.time` bound as `TIME`, no `BOOLEAN` in numbers, the length of `VARCHAR(n)` in characters, text of a number to `DOUBLE PRECISION` not always correctly rounded; the list is in [`doc/dataTypes-firebird.md`](doc/dataTypes-firebird.md). |
 | `conflictAfterCommit` | `threads`, `parallelWriters` and `lockWait` | With `SNAPSHOT`, the isolation of `luasql.firebird`, a transaction that waited for a row lock cannot change or lock the row once the holder has committed (`update conflicts with concurrent update`); it goes on only if the holder rolls back. |
-| `endAfterKill` | `connectionLoss`, `killThenAutocommit` | After a kill, `conn:setautocommit(true)`, `conn:rollback()` and `conn:commit()` return `true`, once the commit with open work has failed: the client of Firebird takes the transaction of a lost connection as rolled back, and without an open transaction the driver does not call the server. |
+| `endAfterKill` | `connectionLoss`, `killThenAutocommit` | After a kill, `conn:setautocommit(true)`, `conn:rollback()` and `conn:commit()` return `true`, once the commit with open work has failed: the client of Firebird takes the transaction of a lost connection as rolled back, and without an open transaction the driver does not call the server. The key lists the three calls (`calls`). |
 
 **Behavior worth knowing**, checked but not reported as limit:
 
@@ -923,11 +917,10 @@ With MariaDB every later call that ends a transaction keeps failing, so `killThe
 
 | Limit | Scenario, case | Reason |
 | ---- | ---- | ---- |
-| `endAfterKill` | `connectionLoss`, `killThenAutocommit` (`odbc_postgres`) | After the first failed call psqlODBC takes the transaction of a lost connection as ended: `conn:setautocommit(true)`, `conn:rollback()` and `conn:commit()` return `true` without calling the server (probe `odbcprobe-kill2.lua`; the work is lost). |
+| `endAfterKill` | `connectionLoss`, `killThenAutocommit` (`odbc_postgres`) | After the first failed call psqlODBC takes the transaction of a lost connection as ended: `conn:setautocommit(true)`, `conn:rollback()` and `conn:commit()` return `true` without calling the server (probe `odbcprobe-kill2.lua`; the work is lost). The key lists the three calls (`calls`). |
 | `unknownUser` | `connectionLifecycle`, `unknownUser` (`odbc_postgres`) | psqlODBC Unicode gives no server text for a failed logon, only `Error: SqlState=08001`: PostgreSQL sends the message before the logon in the encoding of the server, and the Unicode driver drops text it cannot read as UTF-8. The case passes if the message is that one. |
 | memory | `connectionLifecycle`, `connectClose`, `connectGc`, `connectScoped`, `envCycle`; `threads`, `laneLoop`; `soak` (`odbc_mariadb`) | Connector/ODBC 3.2.10 on Windows leaks about 250 bytes per TLS connect inside Connector/C (Schannel, `ma_schannel_client_handshake` does not free the ClientHello buffer; MariaDB JIRA CONC-883, formerly ODBC-519). With `FORCETLS=1` this gives about +2.5 MB per 10 000 connects; `laneLoop` connects 8 times per iteration (+1.4 MB in nightly), and `soak` opens a second connection every 100 rounds (about +9.6 MB per hour). The phases carry a limit in `memoryLimits`, the soak in `soakLimits.memory` (`backend/odbc_mariadb.lua`); the Lua heap, the counters and the sessions stay judged. Without TLS (`FORCETLS` off) the phases and the soak are flat (24 November 2026). `connectionLoss`, `killLoop` and `killFetchLoop` connect too, but stay below the limit and are judged. Not `luasql.odbc`: the soak of `odbc_postgres` runs the same code without growth. |
 | `deadlock` | `threads`, `deadlock` (`odbc_mariadb`) | InnoDB rolls back the whole transaction of the victim of a deadlock, which frees its locks: the other session gets its row at once; `luasql.odbc` cannot report it, the commit of the victim returns `true`. |
-| `enableAutocommit` | `transactions`, `enableAutocommit` (both) | `setautocommit(true)` of `luasql.odbc` rolls back an open transaction, as the other drivers of LuaSQL; ODBC itself would commit it. |
 | `ddlCommits` | `transactions`, `ddlCommits` (`odbc_mariadb`) | MariaDB commits an open transaction implicitly at DDL, also with autocommit off. |
 | `sqlTxControl` | `transactions`, `sqlBeginCommit`, `sqlBeginRollback`, `sqlBeginTakeover` (both) | ODBC leaves transaction control by SQL undefined, and the Driver Manager calls no `SQLEndTran` in autocommit mode: `luasql.odbc` does not manage a transaction begun by SQL (rules 2 and 5 of B9 do not apply); a program begins one with `setautocommit(false)`. psqlODBC commits it at the next statement; with Connector/ODBC it stays open after `commit()` and `rollback()`. |
 | `fetchError` | `soak` (`odbc_mariadb`) | Fault A of Connector/ODBC 3.2.10: after a query that fails while its result is stored, the full statement cache no longer evicts and every new SQL text fails with `Could not deallocate query`. The round runs a new text in every round, so it leaves the failing query out (`soakLimits.fetchError`); `errorPaths` covers it. |
@@ -965,8 +958,7 @@ Tested with the targets `ado_postgres` (PostgreSQL 18.7, psqlODBC Unicode 18.00.
 
 | Limit | Scenario, case | Reason |
 | ---- | ---- | ---- |
-| `endAfterKill` | `connectionLoss`, `killThenAutocommit` (`ado_postgres`) | After the first failed call psqlODBC takes the transaction of a lost connection as ended: `conn:setautocommit(true)`, `conn:rollback()` and `conn:commit()` return `true` without calling the server (the work is lost), as with `odbc_postgres`. |
-| `enableAutocommit` | `transactions`, `enableAutocommit` (both) | `setautocommit(true)` rolls back an open transaction, as with the other drivers. |
+| `endAfterKill` | `connectionLoss`, `killThenAutocommit` (`ado_postgres`) | After the first failed call psqlODBC takes the transaction of a lost connection as ended: `conn:setautocommit(true)`, `conn:rollback()` and `conn:commit()` return `true` without calling the server (the work is lost), as with `odbc_postgres`; `luasql.ado` calls nothing for `conn:commit()` in autocommit mode. The key lists the three calls (`calls`). |
 | `ddlCommits` | `transactions`, `ddlCommits` (`ado_mariadb`) | MariaDB commits an open transaction implicitly at DDL, also with autocommit off, as with `odbc_mariadb`. |
 | `sqlTxControl` | `transactions`, `sqlBeginCommit`, `sqlBeginRollback`, `sqlBeginTakeover` (both) | ADO goes through MSDASQL, where transaction control by SQL is undefined as with ODBC: `luasql.ado` calls nothing for `commit()` and `rollback()` in autocommit mode, so a transaction begun by SQL stays open (rules 2 and 5 of B9 do not apply); a program begins one with `setautocommit(false)`. `setautocommit(false)` takes it over with `ado_mariadb`; with `ado_postgres` psqlODBC commits it. |
 | `envNotSendable` | `threads`, `envNotSendable` (both) | `luasql.ado` is written in Lua: a linda copies its environment, a table, instead of refusing it. The copy shares no state with the original (it keeps the count of connections it had), and a lane that requires luacom cannot receive it; connections and cursors are refused by Lanes at the send. The original environment works on. See section Threads of [`doc/ldoc/manual/10-ado.md`](../doc/ldoc/manual/10-ado.md). |

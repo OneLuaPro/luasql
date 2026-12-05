@@ -23,7 +23,7 @@ Rows may be fetched ahead, so in `fetchError` the error may already come with th
 
 ## Oracle
 
-`executeError` runs a PL/SQL block that raises an error, `fetchError` divides by zero in row 5, `badColumnType` reads a `BFILE`. Oracle rejects an empty statement already when it is prepared (`ORA-24373`), before any execute.
+`executeError` runs a PL/SQL block that raises an error, `fetchError` divides by zero in row 5, `openError` runs `SELECT 1 FROM dual WHERE 1 = 1 / 0`, whose error Oracle reports at the execute of `luasql.oci8`, with the default prefetch and with prefetch 1 (probe of 5 December 2026: `ORA-01476` from `conn:execute`), `badColumnType` reads a `BFILE`. Oracle rejects an empty statement already when it is prepared (`ORA-24373`), before any execute.
 
 ## SQLite
 

@@ -307,10 +307,13 @@ return {
                             "terminating connection due to administrator"
                                .. " command" },
    lossLimits = {
-      endAfterKill = "luasql.postgres returns true from rollback and"
-         .. " setautocommit(true) after a lost connection, as it"
-         .. " documents: the server rolls back the transaction of a lost"
-         .. " connection",
+      endAfterKill = {
+         calls = { "rollback", "setautocommit" },
+         reason = "luasql.postgres returns true from rollback and"
+            .. " setautocommit(true) after a lost connection, as it"
+            .. " documents: the server rolls back the transaction of a"
+            .. " lost connection",
+      },
    },
    -- The whole result of a query is on the client (see above): after a
    -- kill a cursor gives all its rows and ends normally.
@@ -451,8 +454,6 @@ return {
    txDdl = "CREATE TABLE luastress_txddl (x integer)",
    txDdlUndo = "DROP TABLE IF EXISTS luastress_txddl",
    transactionLimits = {
-      enableAutocommit = "setautocommit(true) rolls back an open"
-         .. " transaction (luasql.postgres)",
       errorAborts = {
          error = abortedError,
          reason = "an error in a statement aborts the whole transaction"

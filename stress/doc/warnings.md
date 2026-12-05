@@ -2,7 +2,7 @@
 
 Checks statements that succeed with a warning. Such a statement must count as success, as in the ODBC driver: a driver that returns `nil` and an error instead ("Success with info!") makes the program believe the statement failed, and at a fetch it even loses the row. Each case also checks that the server state fits and that the session works on afterwards. Passing the warning text on to Lua is an open topic for all LuaSQL drivers and not checked here.
 
-The scenario is skipped if the backend has no warning statements.
+Each case and the phase run where the backend has their statements: the compile error cases and `warnLoop` need `backend.warnProcCreate`, `warnProcDrop` and `warnProcStatus`, the null aggregate cases `backend.nullAggregateQuery`, `passwordGrace` its own keys. The scenario is skipped if the backend has none of them. So far only Oracle has warning statements; statements for other DBMS are open (topic 4).
 
 ## Cases
 

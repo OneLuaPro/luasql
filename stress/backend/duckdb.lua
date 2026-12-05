@@ -325,8 +325,6 @@ return {
    txDdl = "CREATE TABLE luastress_txddl (x INTEGER)",
    txDdlUndo = "DROP TABLE IF EXISTS luastress_txddl",
    transactionLimits = {
-      enableAutocommit = "setautocommit(true) rolls back an open"
-         .. " transaction (luasql.duckdb)",
       errorAborts = {
          error = "Current transaction is aborted",
          reason = "an error in a statement aborts the whole transaction"

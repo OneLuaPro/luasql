@@ -323,9 +323,13 @@ return {
                             "no connection to the server",
                             "internal SAVEPOINT failed" },
    lossLimits = {
-      endAfterKill = "after the first failed call psqlODBC takes the"
-         .. " transaction of a lost connection as ended: rollback and"
-         .. " setautocommit(true) return true without calling the server",
+      endAfterKill = {
+         calls = { "rollback", "setautocommit", "commit" },
+         reason = "after the first failed call psqlODBC takes the"
+            .. " transaction of a lost connection as ended:"
+            .. " setautocommit(true), rollback and commit return true"
+            .. " without calling the server",
+      },
    },
    -- The whole result of a query is on the client (see above): after a
    -- kill a cursor gives all its rows and ends normally.
@@ -462,8 +466,6 @@ return {
       sqlTxControl = "ODBC leaves transaction control by SQL undefined;"
          .. " luasql.odbc does not manage a transaction begun by SQL in"
          .. " autocommit mode: begin one with setautocommit(false)",
-      enableAutocommit = "setautocommit(true) rolls back an open"
-         .. " transaction (luasql.odbc, as the other drivers of LuaSQL)",
       savepoint = {
          error = "savepoint \"luastress\" does not exist",
          reason = "psqlODBC releases its own savepoint of a statement only"

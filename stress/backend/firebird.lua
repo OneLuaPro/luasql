@@ -336,10 +336,6 @@ return {
    txDdl = "CREATE TABLE luastress_txddl (x INTEGER)",
    txDdlUndo = dropTable("luastress_txddl"),
    transactionCounter = transactionCounter,
-   transactionLimits = {
-      enableAutocommit = "setautocommit(true) rolls back an open"
-         .. " transaction (luasql.firebird)",
-   },
    -- Firebird describes unquoted names of columns in upper case; the
    -- scenarios look them up so (the case of names is not part of the
    -- LuaSQL API, decided on 2026-11-15).
@@ -617,10 +613,14 @@ return {
                             "Error writing data to the connection",
                             "Error reading data from the connection" },
    lossLimits = {
-      endAfterKill = "the client of Firebird takes a transaction of a lost"
-         .. " connection as rolled back, and without an open transaction"
-         .. " luasql.firebird does not call the server: setautocommit(true),"
-         .. " rollback and commit after the kill return true",
+      endAfterKill = {
+         calls = { "rollback", "setautocommit", "commit" },
+         reason = "the client of Firebird takes a transaction of a lost"
+            .. " connection as rolled back, and without an open"
+            .. " transaction luasql.firebird does not call the server:"
+            .. " setautocommit(true), rollback and commit after the kill"
+            .. " return true",
+      },
    },
    manyRowsQuery = manyRowsQuery,
    manyRowsCount = 100000,

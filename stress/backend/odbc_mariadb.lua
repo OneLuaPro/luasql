@@ -496,8 +496,6 @@ return {
       sqlTxControl = "ODBC leaves transaction control by SQL undefined;"
          .. " luasql.odbc does not manage a transaction begun by SQL in"
          .. " autocommit mode: begin one with setautocommit(false)",
-      enableAutocommit = "setautocommit(true) rolls back an open"
-         .. " transaction (luasql.odbc, as the other drivers of LuaSQL)",
       ddlCommits = "MariaDB commits an open transaction implicitly at"
          .. " DDL, also with autocommit off",
    },

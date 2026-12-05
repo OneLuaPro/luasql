@@ -300,6 +300,11 @@ return {
       .. " RAISE_APPLICATION_ERROR(-20001, 'stress'); END IF; END;",
    fetchErrorQuery = "SELECT 1 / (level - 5) FROM dual"
       .. " CONNECT BY level <= 10",
+   -- A query whose open fails: Oracle reports the division by zero at
+   -- the execute of luasql.oci8, with prefetch 100 (the default) and 1
+   -- (probe openerrprobe.lua, 5 December 2026: ORA-01476 from
+   -- conn:execute in both).
+   openErrorQuery = "SELECT 1 FROM dual WHERE 1 = 1 / 0",
    -- BFILE is not supported by luasql.oci8 on purpose.
    unsupportedTypeQuery = "SELECT BFILENAME('X', 'y') FROM dual",
    -- Used by the connection scenario: sessions of the test user (%s, in
@@ -554,8 +559,6 @@ return {
    },
    -- Known limitations of the transaction scenario, with their reasons.
    transactionLimits = {
-      enableAutocommit = "setautocommit(true) rolls back an open"
-         .. " transaction (luasql.oci8)",
       ddlCommits = "Oracle commits an open transaction implicitly at"
          .. " DDL, also with autocommit off",
    },

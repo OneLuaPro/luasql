@@ -39,11 +39,12 @@
 --                       needs cannot run), a second time as well; the
 --                       driver options are unchanged, rollback and
 --                       commit fail, close works, the row is not on
---                       the server. With backend.lossLimits.endAfterKill
---                       a true of setautocommit(true), rollback or
---                       commit after the commit is a limit (e.g. a
---                       client that takes the lost transaction as
---                       rolled back)
+--                       the server. A true of a call after the commit
+--                       is a limit only if backend.lossLimits.endAfterKill
+--                       lists the call (calls: "setautocommit",
+--                       "rollback", "commit"; e.g. a client that takes
+--                       the lost transaction as rolled back); a call
+--                       not listed must give false and a message
 --
 -- Phases:
 --   killLoop       connect, query, kill, failing call, close; checks
@@ -115,16 +116,27 @@ local function expect(condition, message)
    end
 end
 
--- Raises an error unless a LuaSQL call failed with result 'expected'
--- (nil, or false for commit, rollback and setautocommit) and a message
--- about the lost connection (one of backend.lostConnectionErrors).
-local function expectLost(ctx, what, expected, value, err)
+-- Killed connections on which a call already gave a message about the
+-- lost connection (weak keys).
+local lostSeen = setmetatable({}, { __mode = "k" })
+
+-- Raises an error unless a LuaSQL call on the killed connection conn
+-- failed with result 'expected' (nil, or false for commit, rollback and
+-- setautocommit) and a message about the lost connection (one of
+-- backend.lostConnectionErrors). Once a call on conn has matched, later
+-- calls on it may give any message: the client library may then answer
+-- with a text of its own, e.g. in the language of Windows.
+local function expectLost(ctx, conn, what, expected, value, err)
    expect(value == expected, string.format("%s: expected %s and an error,"
           .. " got %s", what, tostring(expected), tostring(value)))
    expect(type(err) == "string" and err ~= "",
           what .. ": failed without an error message")
+   if lostSeen[conn] then
+      return
+   end
    for _, pattern in ipairs(ctx.backend.lostConnectionErrors or {}) do
       if err:find(pattern) then
+         lostSeen[conn] = true
          return
       end
    end
@@ -175,12 +187,13 @@ local function expectSessions(ctx, expected, what)
    end
 end
 
--- Fetches from cur after the kill until an error comes; rows first ..
--- limit are left. Rows already on the client may still arrive, but
--- each must be the right one (row k is expectedRow(k)); a normal end of
--- the result is wrong, unless the whole result is on the client
--- (backend.resultOnClient): then all rows must come, and the end.
-local function fetchUntilLost(ctx, cur, first, limit, expectedRow)
+-- Fetches from cur of the killed connection conn after the kill until
+-- an error comes; rows first .. limit are left. Rows already on the
+-- client may still arrive, but each must be the right one (row k is
+-- expectedRow(k)); a normal end of the result is wrong, unless the
+-- whole result is on the client (backend.resultOnClient): then all rows
+-- must come, and the end.
+local function fetchUntilLost(ctx, conn, cur, first, limit, expectedRow)
    local onClient = ctx.backend.resultOnClient
    for k = first, limit do
       local row, err = cur:fetch({})
@@ -188,7 +201,7 @@ local function fetchUntilLost(ctx, cur, first, limit, expectedRow)
          expect(not onClient, string.format("fetch after the kill: row %d"
                    .. " of a result on the client did not come: %s", k,
                    tostring(err)))
-         expectLost(ctx, "fetch after the kill", nil, row, err)
+         expectLost(ctx, conn, "fetch after the kill", nil, row, err)
          return
       end
       expect(row[1] == expectedRow(k), string.format("fetch after the"
@@ -231,7 +244,7 @@ local function killLoopStep(ctx)
    query(ctx, conn)
    kill(ctx, conn)
    local cur, err = conn:execute(ctx.backend.singleRowQuery)
-   expectLost(ctx, "execute after the kill", nil, cur, err)
+   expectLost(ctx, conn, "execute after the kill", nil, cur, err)
    closeObject(conn, "connection")
 end
 
@@ -263,12 +276,12 @@ local function killFetchLoopStep(ctx, i)
       check(cur:fetch({}), nil, "fetch row " .. k)
    end
    kill(ctx, conn)
-   fetchUntilLost(ctx, cur, rowsBeforeKill + 1, limit, expectedRow)
+   fetchUntilLost(ctx, conn, cur, rowsBeforeKill + 1, limit, expectedRow)
    -- The failed fetch may have closed the cursor already.
    pcall(cur.close, cur)
    if stmt then
       local again, err = stmt:execute()
-      expectLost(ctx, "execute of the statement after the kill", nil,
+      expectLost(ctx, conn, "execute of the statement after the kill", nil,
                  again, err)
       closeObject(stmt, "statement")
    end
@@ -289,9 +302,9 @@ local function killIdleCase(ctx)
    query(ctx, conn)
    kill(ctx, conn)
    local cur, err = conn:execute(ctx.backend.singleRowQuery)
-   expectLost(ctx, "first execute", nil, cur, err)
+   expectLost(ctx, conn, "first execute", nil, cur, err)
    cur, err = conn:execute(ctx.backend.singleRowQuery)
-   expectLost(ctx, "second execute", nil, cur, err)
+   expectLost(ctx, conn, "second execute", nil, cur, err)
    closeObject(conn, "connection")
    expectSessions(ctx, base, "after closing")
 end
@@ -305,7 +318,7 @@ local function killDuringFetchCase(ctx, prefetch)
       check(cur:fetch({}), nil, "fetch row " .. k)
    end
    kill(ctx, conn)
-   fetchUntilLost(ctx, cur, rowsBeforeKill + 1, ctx.backend.manyRowsCount,
+   fetchUntilLost(ctx, conn, cur, rowsBeforeKill + 1, ctx.backend.manyRowsCount,
                   function(k) return k end)
    -- The failed fetch may have closed the cursor already.
    pcall(cur.close, cur)
@@ -324,7 +337,7 @@ local function killDuringLobFetchCase(ctx, prefetch)
       check(cur:fetch({}), nil, "fetch row " .. k)
    end
    kill(ctx, conn)
-   fetchUntilLost(ctx, cur, rowsBeforeKill + 1, lobRowCount, function(k)
+   fetchUntilLost(ctx, conn, cur, rowsBeforeKill + 1, lobRowCount, function(k)
       return string.rep("x", k * lobRowSize)
    end)
    pcall(cur.close, cur)
@@ -342,7 +355,7 @@ local function killWithStmtCase(ctx)
    kill(ctx, conn)
    local err
    cur, err = stmt:execute({ { 2, int } })
-   expectLost(ctx, "execute after the kill", nil, cur, err)
+   expectLost(ctx, conn, "execute after the kill", nil, cur, err)
    closeObject(stmt, "statement")
    closeObject(conn, "connection")
 end
@@ -366,15 +379,15 @@ local function killStmtCursorCase(ctx)
          check(cur:fetch({}), nil, "fetch row " .. k)
       end
       kill(ctx, conn)
-      fetchUntilLost(ctx, cur, rowsBeforeKill + 1, backend.manyRowsCount,
+      fetchUntilLost(ctx, conn, cur, rowsBeforeKill + 1, backend.manyRowsCount,
                      function(k) return k end)
       -- The failed fetch may have closed the cursor already.
       pcall(cur.close, cur)
       local again, err = reader:execute()
-      expectLost(ctx, mode .. ": execute of the reader after the kill", nil,
-                 again, err)
+      expectLost(ctx, conn, mode .. ": execute of the reader after the"
+                 .. " kill", nil, again, err)
       again, err = number:execute({ { 1, int } })
-      expectLost(ctx, mode .. ": execute of the other statement after the"
+      expectLost(ctx, conn, mode .. ": execute of the other statement after the"
                  .. " kill", nil, again, err)
       closeObject(reader, "statement")
       closeObject(number, "statement")
@@ -391,7 +404,7 @@ local function killInTransactionCase(ctx)
    check(dbutil.exec(conn, string.format(backend.lossInsert, id)))
    kill(ctx, conn)
    local ok, err = conn:commit()
-   expectLost(ctx, "commit after the kill", false, ok, err)
+   expectLost(ctx, conn, "commit after the kill", false, ok, err)
    closeObject(conn, "connection")
    local count
    count, err = dbutil.queryValue(ctx.testConn,
@@ -425,7 +438,7 @@ local function killThenReconnectCase(ctx)
    local conn = open(ctx, env)
    kill(ctx, conn)
    local cur, err = conn:execute(ctx.backend.singleRowQuery)
-   expectLost(ctx, "execute after the kill", nil, cur, err)
+   expectLost(ctx, conn, "execute after the kill", nil, cur, err)
    closeObject(conn, "connection")
    local again = open(ctx, env)
    query(ctx, again)
@@ -437,11 +450,16 @@ end
 -- on rolls back the open transaction first; on a killed session that
 -- rollback fails, so the call must fail too and leave the connection as
 -- it was. Where the client library takes the lost transaction as rolled
--- back, these later calls may return true: a limit of the backend
--- (lossLimits.endAfterKill), never for the commit with open work.
+-- back, a later call may return true: a limit of the backend, but only
+-- for the calls that lossLimits.endAfterKill lists (calls), never for
+-- the commit with open work.
 local function killThenAutocommitCase(ctx)
    local backend = ctx.backend
    local endLimit = backend.lossLimits and backend.lossLimits.endAfterKill
+   local allowed = {}
+   for _, call in ipairs(endLimit and endLimit.calls or {}) do
+      allowed[call] = true
+   end
    local base = sessionCount(ctx)
    local conn = open(ctx)
    check(conn:setautocommit(false))
@@ -453,25 +471,27 @@ local function killThenAutocommitCase(ctx)
    check(dbutil.exec(conn, string.format(backend.lossInsert, id)))
    kill(ctx, conn)
    local ok, err = conn:commit()
-   expectLost(ctx, "commit after the kill, with open work", false, ok, err)
+   expectLost(ctx, conn, "commit after the kill, with open work", false, ok,
+              err)
    local limited = false
-   local function afterCommit(what, result, message)
-      if endLimit and result == true then
+   local function afterCommit(call, what, result, message)
+      if allowed[call] and result == true then
          limited = true
       else
-         expectLost(ctx, what, false, result, message)
+         expectLost(ctx, conn, what, false, result, message)
       end
    end
-   afterCommit("setautocommit(true) after the kill",
+   afterCommit("setautocommit", "setautocommit(true) after the kill",
                conn:setautocommit(true))
-   afterCommit("second setautocommit(true)", conn:setautocommit(true))
+   afterCommit("setautocommit", "second setautocommit(true)",
+               conn:setautocommit(true))
    for name, value in pairs(options) do
       expect(option(conn, name) == value, string.format("option %s is"
                 .. " %s after the failed call, was %s", name,
                 tostring(option(conn, name)), tostring(value)))
    end
-   afterCommit("rollback after the kill", conn:rollback())
-   afterCommit("commit after the kill", conn:commit())
+   afterCommit("rollback", "rollback after the kill", conn:rollback())
+   afterCommit("commit", "commit after the kill", conn:commit())
    closeObject(conn, "connection")
    expectSessions(ctx, base, "after closing")
    local count
@@ -481,7 +501,7 @@ local function killThenAutocommitCase(ctx)
    expect(tonumber(count) == 0, "the row of the killed transaction is"
           .. " on the server")
    if limited then
-      return "limit", endLimit
+      return "limit", endLimit.reason
    end
 end
 

@@ -215,9 +215,14 @@ return {
                             "connection lost",
                             "connection has been lost" },
    lossLimits = {
-      endAfterKill = "after the first failed call psqlODBC takes the"
-         .. " transaction of a lost connection as ended: rollback and"
-         .. " setautocommit(true) return true without calling the server",
+      endAfterKill = {
+         calls = { "rollback", "setautocommit", "commit" },
+         reason = "after the first failed call psqlODBC takes the"
+            .. " transaction of a lost connection as ended: rollback and"
+            .. " setautocommit(true) return true without calling the"
+            .. " server, and luasql.ado calls nothing for commit in"
+            .. " autocommit mode",
+      },
    },
    -- The whole result of a query is on the client (see above): after a
    -- kill a cursor gives all its rows and ends normally.
@@ -342,7 +347,5 @@ return {
          .. " by SQL is undefined as in ODBC; luasql.ado does not manage a"
          .. " transaction begun by SQL in autocommit mode: begin one with"
          .. " setautocommit(false)",
-      enableAutocommit = "setautocommit(true) rolls back an open"
-         .. " transaction (luasql.ado, as the other drivers of LuaSQL)",
    },
 }

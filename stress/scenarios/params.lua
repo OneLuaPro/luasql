@@ -22,8 +22,10 @@
 --                    only these; the others keep their values
 --   tooManyFresh     too many parameters give nil and the error of the
 --                    DBMS, the statement works afterwards
---   failedBindKeeps  too many parameters after a bind: what the failed
---                    execute leaves bound
+--   failedBindKeeps  too many parameters after a bind: the failed
+--                    execute leaves the value bound before; a value it
+--                    bound before the error is the limit
+--                    paramsLimits.failedBindKeeps, else it fails
 --   varArgs          variable arguments bind by position; a wrong
 --                    number gives nil and a message and keeps the values
 --                    bound before; the same through conn:execute
@@ -35,6 +37,9 @@
 --                    below), in a table or as variable arguments, raise
 --                    an error of LuaSQL; the values bound before stay,
 --                    and the statement works afterwards
+--   namedKey         the same for a named key, where the DBMS has no
+--                    names (backend.positionalPlaceholder, or no
+--                    backend.paramsNamedQuery); skipped where it has
 --   stringAfterGc    a bound string survives a full GC
 --   resetClears      stmt:reset() drops the bindings
 --   resetUnbound     stmt:reset() without bindings
@@ -57,7 +62,8 @@
 --                   full GC every 50th iteration, execute without
 --                   parameters every 3rd, stmt:reset() every 5th
 --   rejectedTables  execute with parameters that are not valid, one
---                   after the other; a valid bind every 10th
+--                   after the other (with namedKey where the DBMS has
+--                   no names); a valid bind every 10th
 --   plainValues     plain values of every Lua type that binds, in a
 --                   table and as variable arguments, read back; an
 --                   integer above 2^53 through backend.bindIntegerQuery
@@ -241,9 +247,9 @@ local function expectValue(actual, expected, what)
    end
 end
 
--- Limit reason of the backend, or a generic one.
-local function limitReason(ctx, name, generic)
-   return (ctx.backend.paramsLimits or {})[name] or generic
+-- Limit reason of the backend, or nil.
+local function limitReason(ctx, name)
+   return (ctx.backend.paramsLimits or {})[name]
 end
 
 -- What an execute with placeholders that never got a value gives: nil
@@ -321,7 +327,8 @@ end
 
 -- After a bind of 7, too many parameters (8, 9) must fail. Then
 -- execute() shows what is bound: 7 is a pass, 8 (bound before the
--- error) a limit.
+-- error) a limit if the backend says so (paramsLimits.failedBindKeeps),
+-- else a failure.
 local function failedBindKeepsCase(ctx)
    local int = ctx.types.int
    local stmt = prepareCase(ctx, ctx.backend.bindNumberQuery)
@@ -333,8 +340,10 @@ local function failedBindKeepsCase(ctx)
    expectValue(value(stmt, "bind afterwards", { { 10, int } }), 10,
                "bind afterwards")
    if kept == 8 then
-      return "limit", limitReason(ctx, "failedBindKeeps",
-                                  "a failed execute keeps its bindings")
+      local reason = limitReason(ctx, "failedBindKeeps")
+      expect(reason ~= nil, "a failed execute left the values bound before"
+             .. " the error")
+      return "limit", reason
    end
    expectValue(kept, 7, "execute() afterwards")
 end
@@ -393,11 +402,18 @@ end
 -- Parameters that are not valid, for bindNumberQuery (one placeholder),
 -- by case: a description and a parameter table, or variable arguments
 -- (field args, with n). The call must raise an error before anything is
--- bound.
+-- bound. namedKey is not in this list: it applies only where the DBMS
+-- has no names (withoutNames).
 local rejectedNames = {
    "mixedKeys", "badKey", "notPair", "unknownType", "typeMismatch",
    "unbindable",
 }
+
+-- True if the DBMS of the backend has no named parameters.
+local function withoutNames(backend)
+   return backend.positionalPlaceholder ~= nil
+      or backend.paramsNamedQuery == nil
+end
 
 local function rejectedTables(types)
    local int = types.int
@@ -411,6 +427,10 @@ local function rejectedTables(types)
    local list = {
       mixedKeys = {
          { "positional and named", { { 2, int }, name = { 3, int } } },
+      },
+      -- Only for a DBMS without names (withoutNames).
+      namedKey = {
+         { "named key without names", { name = { 2, int } } },
       },
       badKey = {
          { "key 0", { [0] = { 2, int } } },
@@ -558,6 +578,7 @@ local caseList = {
    { name = "unknownType", run = rejectedCase("unknownType") },
    { name = "typeMismatch", run = rejectedCase("typeMismatch") },
    { name = "unbindable", run = rejectedCase("unbindable") },
+   { name = "namedKey", run = rejectedCase("namedKey"), withoutNames = true },
    { name = "stringAfterGc", run = stringAfterGcCase },
    { name = "resetClears", run = resetClearsCase, needsReset = true },
    { name = "resetUnbound", run = resetUnboundCase, needsReset = true },
@@ -578,6 +599,10 @@ local function runCases(ctx)
       elseif case.needs and ctx.backend[case.needs] == nil then
          skipped = skipped + 1
          report.print(prefix, "skipped: backend has no " .. case.needs,
+                      "skip")
+      elseif case.withoutNames and not withoutNames(ctx.backend) then
+         skipped = skipped + 1
+         report.print(prefix, "skipped: the DBMS has named parameters",
                       "skip")
       else
          ctx.stmts = {}
@@ -926,7 +951,11 @@ function params.run(ctx)
 
    local rejected = rejectedTables(ctx.driver.type)
    local rejectedList = {}
-   for _, name in ipairs(rejectedNames) do
+   local names = table.move(rejectedNames, 1, #rejectedNames, 1, {})
+   if withoutNames(backend) then
+      names[#names + 1] = "namedKey"
+   end
+   for _, name in ipairs(names) do
       for _, entry in ipairs(rejected[name]) do
          rejectedList[#rejectedList + 1] = entry
       end

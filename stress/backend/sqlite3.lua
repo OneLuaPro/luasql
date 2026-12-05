@@ -454,10 +454,6 @@ return {
    -- DDL is part of the transaction in SQLite.
    txDdl = "CREATE TABLE luastress_txddl (x INTEGER)",
    txDdlUndo = "DROP TABLE IF EXISTS luastress_txddl",
-   transactionLimits = {
-      enableAutocommit = "setautocommit(true) rolls back an open"
-         .. " transaction (luasql.sqlite3)",
-   },
    -- Used by the data type scenario: test table, its columns (a case
    -- for a missing column is skipped) and statements; %s is a column
    -- name or an expression. SQLite has no date, boolean, JSON or fixed

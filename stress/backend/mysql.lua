@@ -281,9 +281,12 @@ return {
    lostConnectionErrors = { "TLS/SSL error", "has gone away",
                             "Lost connection to", "Connection was killed" },
    lossLimits = {
-      endAfterKill = "luasql.mysql returns true from rollback and"
-         .. " setautocommit(true) after a lost connection: the server"
-         .. " rolls back the transaction of a lost connection",
+      endAfterKill = {
+         calls = { "rollback", "setautocommit" },
+         reason = "luasql.mysql returns true from rollback and"
+            .. " setautocommit(true) after a lost connection: the server"
+            .. " rolls back the transaction of a lost connection",
+      },
    },
    -- The whole result of a query is on the client (see above): after a
    -- kill a cursor gives all its rows and ends normally.
@@ -419,8 +422,6 @@ return {
    txDdl = "CREATE TABLE luastress_txddl (x INT) ENGINE = InnoDB",
    txDdlUndo = "DROP TABLE IF EXISTS luastress_txddl",
    transactionLimits = {
-      enableAutocommit = "setautocommit(true) rolls back an open"
-         .. " transaction (luasql.mysql)",
       ddlCommits = "MariaDB commits an open transaction implicitly at"
          .. " DDL, also with autocommit off",
    },
