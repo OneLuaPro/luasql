@@ -32,6 +32,8 @@ The block of numbers, dates and booleans runs twice, with `DateStyle` set to `IS
 
 `n` is `double precision`, not `numeric`: `luasql.odbc` reads `numeric` as exact text, so nearly every number case would fail for the same reason. With `double precision`, integers above 2^53 lose digits, which shows in four cases (see below). `d` is `timestamp(0)`, because a `date` of PostgreSQL has no time of day. `tstz` and `tsltz` are both `timestamptz`, as with the native backend; the scenario sets the time zone of the session with `set_config('TimeZone', ...)`, an offset in the POSIX form (see [`dataTypes-postgres.md`](dataTypes-postgres.md)).
 
+`n`, `bf` and `bd` are floating point columns (`backend.floatColumns`): a number read from them must be a Lua float, an integral one included; `intSmall` (42 bound as an integer) reads back 42.0.
+
 Missing, so their cases are skipped, as with the native backend: the intervals `iym`, `ids`, the row ids `r`, `rowidSelect`, and the unsupported types `LONG` and `LONG RAW` (`luasql.odbc` reads every type, a type it does not know as the text of psqlODBC).
 
 The stored value of a number is read with `n::text`, a timestamp with time zone with `to_char(..., 'YYYY-MM-DD HH24:MI:SS.US')` in the time zone of the session, binary data as hex with `upper(encode(..., 'hex'))`, JSON with `js::text`.

@@ -25,6 +25,8 @@ The declared types give the affinity of each column; `cur:getcoltypes()` reports
 | `bl`   | `BLOB`                                          | blob     |
 | `js`   | `TEXT` with `CHECK (js IS NULL OR json_valid(js))` | text  |
 
+`bd` is the only floating point column (`backend.floatColumns`): a number read from it must be a Lua float, an integral one included (`bdoubleWhole`, 42.0). `n` has numeric affinity: SQLite stores an integral value in it as an integer, also one bound as a float, so `plainFloatWhole` (42.0) reads back the integer 42.
+
 Missing, so their cases are skipped: `bf` (no single precision), `tstz`, `tsltz` (no time zones), `iym`, `ids` (no intervals), `r` (a row id is an integer, there is nothing to store it as), the index-organized table of `rowidLogical` and the unsupported types `LONG` and `LONG RAW`.
 
 The stored value of a number is read with `CAST(n AS TEXT)`, which gives a `REAL` with as many digits as it needs to read back the same double. Binary data is read as hex with `hex()`, a JSON value as it is stored. The row id is the integer `rowid`.
@@ -72,7 +74,7 @@ A smoke run on Linux (SQLite 3.53.4) shows per block:
 
 ```
   numbers, dates, booleans:
-    56 passed, 16 limits, 0 failed, 28 skipped
+    57 passed, 16 limits, 0 failed, 28 skipped
   strings:
     20 passed, 5 limits, 0 failed, 0 skipped
   rowids:

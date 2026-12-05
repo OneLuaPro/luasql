@@ -35,6 +35,8 @@ The server runs in strict mode (`STRICT_TRANS_TABLES`, the default of MariaDB): 
 
 The national character set has no type of its own: `ns`, `nc` and `nch` are the same types as `s`, `c` and `ch`, in `utf8mb4`. `nc` is `LONGTEXT` like `c`: a `TEXT` holds 65535 bytes only, too few for the 20000 emojis of `nclobPairs`. `BOOLEAN` is a synonym of `TINYINT(1)`. `js` is `JSON`, a `LONGTEXT` with a check of `JSON_VALID`, which keeps the text as written.
 
+`n`, `bf` and `bd` are floating point columns (`backend.floatColumns`): a number read from them must be a Lua float, an integral one included; `intSmall` (42 bound as an integer) reads back 42.0.
+
 Missing, so their cases are skipped: the column `tstz` (see above), the intervals `iym`, `ids` (MariaDB has no interval type), the row ids `r`, `rowidSelect` (MariaDB has none) and the unsupported types `LONG` and `LONG RAW` (`luasql.mysql` reads every type, a type it does not know as text).
 
 The stored value of a number is read with `CAST(n AS CHAR)`. A `TIMESTAMP` is read with `DATE_FORMAT(..., '%Y-%m-%d %H:%i:%s.%f')`, in the time zone of the session; binary data as hex with `HEX(...)`; JSON as the column itself.

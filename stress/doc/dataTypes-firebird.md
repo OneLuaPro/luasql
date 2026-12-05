@@ -26,6 +26,8 @@ Firebird describes unquoted names of columns in upper case; the cases with the f
 
 `n` is `DOUBLE PRECISION`, not the exact decimal type of the other DBMS: `luasql.firebird` reads `NUMERIC` and `DECIMAL` with a scale and `DECFLOAT` as text, so nearly every number case would fail for the same reason. With `DOUBLE PRECISION`, integers above 2^53 lose digits, which shows in four cases (see below). `d` is a `TIMESTAMP`, because a `DATE` of Firebird has no time of day; `luasql.firebird` writes a `TIMESTAMP` with 4 digits of a second.
 
+`n`, `bf` and `bd` are floating point columns (`backend.floatColumns`): a number read from them must be a Lua float, an integral one included; `intSmall` (42 bound as an integer) reads back 42.0.
+
 Missing, so their cases are skipped: `ns`, `nc`, `nch` (the national character set of Firebird is `ISO8859_1`, not a Unicode set), `tstz`, `tsltz` (not covered yet: the session time zone needs `SET TIME ZONE`), the intervals `iym`, `ids` (Firebird has no interval types), the row ids `r`, `rowidSelect` (not covered yet; Firebird has `RDB$DB_KEY`), `js` (Firebird 5 has no JSON type) and the unsupported types `LONG` and `LONG RAW` (Firebird has no such types).
 
 The stored value of a number is read with `CAST(CAST(n AS DECFLOAT(34)) AS VARCHAR(60))`: a plain cast to `VARCHAR` writes a `DOUBLE PRECISION` with 16 digits (`0.3000000000000000` for 0.1 + 0.2), the way through `DECFLOAT(34)` with the 17 digits that read back the same double (`0.30000000000000004`; checked with `isql` on 2026-11-16). Binary data is read as hex with `HEX_ENCODE()`.

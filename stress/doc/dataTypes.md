@@ -13,7 +13,7 @@ This file describes the scenario for every DBMS. The cases, with what each one c
 
 For every case the scenario writes one row, reads it back with `cur:fetch` and checks:
 
-- the value, and in exact number mode also its Lua subtype (integer or float);
+- the value, and for a number also its Lua subtype (integer or float), see below;
 - the column type the driver reports (`cur:getcoltypes()`) against `backend.columnTypes`;
 - for numbers, also the value as stored on the server, read as text (`backend.numberAsText`): it tells whether a wrong result was lost while binding or while reading;
 - for some types, the text of the value on the server: timestamps with local time zone, intervals, binary data as hex digits, JSON, vectors.
@@ -30,7 +30,7 @@ The scenario is skipped if the backend declares no bind API (`driverApi.bindApi`
 | numbers, float mode         | once more for the numbers, after `conn:setoption("numbers", "float")`; skipped if the driver has no `setoption`          |
 | strings, rowids, raw, clob, blob, json, vector, rows, unsupported | once each; vector is skipped as a whole (one line) if the backend has none of the vector columns |
 
-In exact mode (`numbers = "exact"`, the mode of the run) an integral value in the integer range must come back as a Lua integer, any other number as the correctly rounded float. In float mode every number must be a float within a relative deviation of 1e-14; if it is close but not exact, the case is a limit. Binary floating point columns hold IEEE values that the client library does not convert; their cases must be exact in every mode.
+In exact mode (`numbers = "exact"`, the mode of the run) an integral value in the integer range must come back as a Lua integer, any other number as the correctly rounded float. In float mode every number must be a float within a relative deviation of 1e-14; if it is close but not exact, the case is a limit. A driver without the option `numbers` has no number mode: the subtype is that of the expected value, as in exact mode, but every number read from a floating point column must be a float, an integral one included (42 bound as an integer into a `DOUBLE` column reads back 42.0). The backend declares these columns in `backend.floatColumns`, every column of the test table that is floating point in its DBMS (e.g. `{ n = true, bf = true, bd = true }`). Binary floating point columns hold IEEE values that the client library does not convert; their cases must be exact in every mode.
 
 Some cases read with other fetch modes than `fetch({})`: `"a"` (named keys), `"na"` (numeric and named keys, both must give the same value) and `"multi"` (`fetch()` without a table, values as return values). The named keys are the column names as the DBMS describes them: in upper case where `backend.columnNameCase` is `"upper"` (Firebird). The case of names is not part of the LuaSQL API.
 

@@ -47,7 +47,10 @@
 -- convert it with tonumber. That tells whether a wrong result was lost
 -- while binding or while reading. In exact mode a number must also have
 -- the expected subtype (integer or float); in float mode every number
--- must be a float close to the expected value. Binary floating point
+-- must be a float close to the expected value. A driver without the
+-- option numbers has no mode: the subtype is that of the expected value,
+-- but every number read from a floating point column of the backend
+-- (backend.floatColumns) must be a float. Binary floating point
 -- columns (BINARY_FLOAT, BINARY_DOUBLE) hold IEEE values that the client
 -- library does not convert: their cases must be exact in every mode and
 -- skip the server text check.
@@ -306,6 +309,8 @@ local function makeCases(t)
        native({ literal = true }))
    add("bdoubleBind", "numbers", "bd", { 0.1 + 0.2, t.number }, 0.1 + 0.2,
        native())
+   -- An integral float in a float column: must stay a float.
+   add("bdoubleWhole", "numbers", "bd", { 42.0, t.number }, 42.0, native())
    add("bdoubleInfBind", "numbers", "bd", { math.huge, t.number },
        math.huge, native())
    add("bdoubleNegInfBind", "numbers", "bd", { -math.huge, t.number },
@@ -777,10 +782,15 @@ local function describe(value)
    return tostring(value)
 end
 
--- Compares a read value with the expected one, depending on the number
--- mode of the connection (nil if the driver has none). Returns "exact",
--- "close" (float mode only: within the tolerance, but not exact) or nil.
-local function compare(mode, value, expected)
+-- Compares a value read from column (nil for an expression) with the
+-- expected one, depending on the number mode of the connection
+-- (ctx.numberMode, nil if the driver has none). The subtype of a number
+-- must fit: in exact mode and without a mode it is that of the expected
+-- value, but a column the backend declares as floating point
+-- (backend.floatColumns) gives a float. Returns "exact", "close" (float
+-- mode only: within the tolerance, but not exact) or nil.
+local function compare(ctx, value, expected, column)
+   local mode = ctx.numberMode
    if type(value) ~= "number" or type(expected) ~= "number" then
       return value == expected and "exact" or nil
    end
@@ -805,10 +815,23 @@ local function compare(mode, value, expected)
    if value ~= expected then
       return nil
    end
-   if mode == "exact" and math.type(value) ~= math.type(expected) then
+   local subtype = math.type(expected)
+   if mode == nil and column ~= nil
+      and (ctx.backend.floatColumns or {})[column] then
+      subtype = "float"
+   end
+   if math.type(value) ~= subtype then
       return nil
    end
    return "exact"
+end
+
+-- The column a case reads, or nil if it reads an expression.
+local function caseColumn(case)
+   if case.readExpression ~= nil then
+      return nil
+   end
+   return case.column
 end
 
 local function prepare(conn, sql)
@@ -1106,10 +1129,10 @@ local function runRowsCase(ctx, id, case)
             problem = string.format("row %d, %s: numeric key gives %s,"
                .. " named key %s", count, name, describe(row[c]),
                describe(row[name]))
-         elseif not compare(ctx.numberMode, value, expected) then
+         elseif not compare(ctx, value, expected, column) then
             local limit = (case.limitCells or {})[count]
             limit = limit and limit[column]
-            if limit ~= nil and compare(ctx.numberMode, value, limit) then
+            if limit ~= nil and compare(ctx, value, limit, column) then
                limited = true
             else
                problem = string.format("row %d, %s: expected %s, got %s",
@@ -1168,7 +1191,7 @@ local function storedLimit(ctx, id, case)
    end
    if case.limitNull and value == nil
       or case.limitValue ~= nil
-         and compare(ctx.numberMode, value, limitValue(case)) then
+         and compare(ctx, value, limitValue(case), caseColumn(case)) then
       return case.limitReason
    end
    return nil
@@ -1287,7 +1310,7 @@ local function runCase(ctx, id, case)
       expected = bindStored.value
    end
 
-   local match = compare(ctx.numberMode, value, expected)
+   local match = compare(ctx, value, expected, caseColumn(case))
    -- Values the client library does not convert must be exact.
    if match == "close" and case.exactRead then
       match = nil
@@ -1318,7 +1341,7 @@ local function runCase(ctx, id, case)
       return "limit", case.limitReason
    end
    if case.limitValue ~= nil
-      and compare(ctx.numberMode, value, limitValue(case)) then
+      and compare(ctx, value, limitValue(case), caseColumn(case)) then
       return "limit", case.limitReason
    end
 

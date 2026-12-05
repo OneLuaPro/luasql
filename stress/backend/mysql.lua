@@ -475,6 +475,9 @@ return {
       "n", "s", "d", "ts", "tsltz", "b", "c", "ns", "nc", "bf", "bd",
       "ch", "nch", "rw", "bl", "js",
    },
+   -- Floating point columns: an integral value read from them must be a
+   -- float (the subtype follows the class of the column).
+   floatColumns = { n = true, bf = true, bd = true },
    -- The types as luasql.mysql reports them (getcoltypes: a name of the
    -- driver with the length of the column in bytes, four per character
    -- of utf8mb4; VARBINARY is "string" like VARCHAR, the BLOB types are

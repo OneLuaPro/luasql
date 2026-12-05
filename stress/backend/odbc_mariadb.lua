@@ -546,6 +546,9 @@ return {
       "n", "s", "d", "ts", "tsltz", "b", "c", "ns", "nc", "bf", "bd",
       "ch", "nch", "rw", "bl", "js",
    },
+   -- Floating point columns: an integral value read from them must be a
+   -- float (the subtype follows the class of the column).
+   floatColumns = { n = true, bf = true, bd = true },
    -- The types as luasql.odbc reports them (getcoltypes: the Lua type
    -- of the values of the SQL type the vendor driver reports; dates and
    -- times come as text).

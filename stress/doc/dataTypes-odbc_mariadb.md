@@ -31,6 +31,8 @@ The server runs in strict mode (`STRICT_TRANS_TABLES`, the default of MariaDB). 
 
 `n` is `DOUBLE`, not `DECIMAL`: `luasql.odbc` reads `DECIMAL` as exact text. `BOOLEAN` is `TINYINT(1)`, which Connector/ODBC reports as `SQL_TINYINT`, so it is an integer. `VARBINARY` is `binary`, as Connector/ODBC reports `SQL_VARBINARY` (`luasql.mysql` reports it as `string`). `tsltz` is `TIMESTAMP(6)`, stored in UTC and written in the time zone of the session; there is no column `tstz`. A named time zone needs the time zone tables of the server, as with the native backend.
 
+`n`, `bf` and `bd` are floating point columns (`backend.floatColumns`): a number read from them must be a Lua float, an integral one included; `intSmall` (42 bound as an integer) reads back 42.0.
+
 Missing, so their cases are skipped, as with the native backend: the column `tstz`, the intervals `iym`, `ids`, the row ids `r`, `rowidSelect`, and the unsupported types `LONG` and `LONG RAW` (`luasql.odbc` reads every type).
 
 ## SQL literals

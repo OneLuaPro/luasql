@@ -508,6 +508,9 @@ return {
       "n", "s", "d", "ts", "tstz", "tsltz", "b", "c", "ns", "nc", "bf",
       "bd", "ch", "nch", "rw", "bl", "js",
    },
+   -- Floating point columns: an integral value read from them must be a
+   -- float (the subtype follows the class of the column).
+   floatColumns = { n = true, bf = true, bd = true },
    -- The types as luasql.postgres reports them (getcoltypes, names of
    -- pg_type, varchar and bpchar with their length).
    columnTypes = {

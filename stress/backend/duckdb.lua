@@ -349,6 +349,9 @@ return {
       "n", "s", "d", "ts", "b", "c", "ns", "nc", "bf", "bd", "ch", "nch",
       "rw", "bl", "js",
    },
+   -- Floating point columns: an integral value read from them must be a
+   -- float (the subtype follows the class of the column).
+   floatColumns = { n = true, bf = true, bd = true },
    -- The types as luasql.duckdb reports them.
    columnTypes = {
       n = "DOUBLE", s = "VARCHAR", d = "TIMESTAMP", ts = "TIMESTAMP",

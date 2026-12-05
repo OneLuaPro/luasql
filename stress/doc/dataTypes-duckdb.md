@@ -28,6 +28,8 @@ DuckDB has strict types: a value is converted to the type of its column when it 
 
 `n` is `DOUBLE`, not the exact decimal type of the other DBMS: `DECIMAL` holds at most 38 digits and `luasql.duckdb` reads it as text, so nearly every number case would fail for the same reason. With `DOUBLE`, integers above 2^53 lose digits, which shows in four cases (see below).
 
+`n`, `bf` and `bd` are floating point columns (`backend.floatColumns`): a number read from them must be a Lua float, an integral one included; `intSmall` (42 bound as an integer) reads back 42.0.
+
 Missing, so their cases are skipped: `tstz`, `tsltz` (time zones need the extension `icu`, which the DuckDB of the test does not contain: the setting `TimeZone` gives a `Catalog Error`), the index-organized table of `rowidLogical` and the unsupported types `LONG` and `LONG RAW` (DuckDB has no such types). Not covered yet: the intervals (`iym`, `ids`) and the row ids (`r`, `rowidSelect`).
 
 The stored value of a number is read with `CAST(n AS VARCHAR)`, which gives a `DOUBLE` with as many digits as it needs to read back the same double. Binary data is read as hex with `hex()`, a JSON value with `CAST(js AS VARCHAR)`; DuckDB keeps the text of a JSON value as written.
@@ -80,7 +82,7 @@ A nightly run on Windows (DuckDB 1.5.6) shows per block:
 
 ```
   numbers, dates, booleans:
-    67 passed, 10 limits, 0 failed, 23 skipped
+    68 passed, 10 limits, 0 failed, 23 skipped
   strings:
     20 passed, 5 limits, 0 failed, 0 skipped
   rowids:

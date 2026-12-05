@@ -36,6 +36,8 @@ The block of numbers, dates and booleans runs twice, with `DateStyle` set to `IS
 
 The national character set has no type of its own: `ns`, `nc` and `nch` are the same types as `s`, `c` and `ch`, in the encoding of the database (UTF8). `rw` and `bl` are both `bytea`, which has no length limit. `js` is `json`, which keeps the text as written; `jsonb` would rewrite it (order of the keys, spaces, the last of duplicate keys).
 
+`n`, `bf` and `bd` are floating point columns (`backend.floatColumns`): a number read from them must be a Lua float, an integral one included; `intSmall` (42 bound as an integer) reads back 42.0.
+
 Missing, so their cases are skipped: the intervals `iym`, `ids` (not covered yet; PostgreSQL writes an interval in a text of its own, e.g. `1 year 2 mons`), the row ids `r`, `rowidSelect` (not covered yet; PostgreSQL has `ctid`, which changes with every update of the row) and the unsupported types `LONG` and `LONG RAW` (`luasql.postgres` reads every type, a type it does not know as text).
 
 The stored value of a number is read with `n::text`: PostgreSQL writes the shortest text that reads back as the same double (`0.30000000000000004` for 0.1 + 0.2). A timestamp with time zone is read with `to_char(..., 'YYYY-MM-DD HH24:MI:SS.US')`, in the time zone of the session; binary data as hex with `upper(encode(..., 'hex'))`; JSON with `js::text`.

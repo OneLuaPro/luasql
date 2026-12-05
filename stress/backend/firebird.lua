@@ -380,6 +380,9 @@ return {
    typesColumns = {
       "n", "s", "d", "ts", "b", "c", "bf", "bd", "ch", "rw", "bl",
    },
+   -- Floating point columns: an integral value read from them must be a
+   -- float (the subtype follows the class of the column).
+   floatColumns = { n = true, bf = true, bd = true },
    -- The types as luasql.firebird reports them (getcoltypes).
    columnTypes = {
       n = "number", s = "string", d = "string", ts = "string",

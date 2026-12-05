@@ -470,6 +470,10 @@ return {
       "n", "s", "d", "ts", "b", "c", "ns", "nc", "bd", "ch", "nch", "rw",
       "bl", "js",
    },
+   -- Floating point columns: an integral value read from them must be a
+   -- float. n has NUMERIC affinity and stores an integral value as an
+   -- integer; bd (REAL affinity) keeps a float.
+   floatColumns = { bd = true },
    -- The declared types as luasql.sqlite3 reports them; rowid is the
    -- column id (INTEGER PRIMARY KEY).
    columnTypes = {
