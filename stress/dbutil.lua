@@ -181,6 +181,17 @@ function dbutil.expectedOptions(backend)
    return list
 end
 
+-- True if the backend expects the driver option name
+-- (dbutil.expectedOptions).
+function dbutil.expectsOption(backend, name)
+   for _, expected in ipairs(dbutil.expectedOptions(backend)) do
+      if expected == name then
+         return true
+      end
+   end
+   return false
+end
+
 -- Checks that the driver offers what the backend declares, in both
 -- directions: the bind API (conn:prepare, luasql.type, stmt:reset on a
 -- statement of backend.singleRowQuery) if expected, none of it if the
@@ -188,7 +199,9 @@ end
 -- know it), and no setoption or getoption at all if none is expected
 -- (B8 rule 2). driver is the module of the driver, conn the test
 -- connection. Returns the text for the run header, or nil and the
--- reason why the driver does not match.
+-- reason why the driver does not match; a third value true if the
+-- check itself could not run (the prepare of the query failed), which
+-- is no verdict on the driver.
 function dbutil.checkDriverApi(backend, driver, conn)
    local bindApi = dbutil.expectsBindApi(backend)
    if bindApi then
@@ -201,7 +214,7 @@ function dbutil.checkDriverApi(backend, driver, conn)
       local stmt, err = conn:prepare(backend.singleRowQuery)
       if not stmt then
          return nil, "prepare of backend.singleRowQuery failed: "
-            .. tostring(err)
+            .. tostring(err), true
       end
       local hasReset = stmt.reset ~= nil
       stmt:close()

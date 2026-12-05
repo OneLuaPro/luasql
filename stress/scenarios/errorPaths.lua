@@ -29,9 +29,9 @@
 --                    backend.emptyPrepareFails as well, conn:prepare
 --                    rejects it all the same (DuckDB)
 --
--- A phase is skipped if the driver has no prepare() but the phase needs
--- it, if the phase binds typed parameters (executeError) and the driver
--- has no luasql.type, or if the backend lacks a query the phase needs.
+-- A phase is skipped if it needs prepare() or binds typed parameters
+-- (executeError) and the backend declares no bind API
+-- (backend.driverApi), or if the backend lacks a query the phase needs.
 
 local dbutil = require("dbutil")
 local phases = require("phases")
@@ -325,10 +325,8 @@ local phaseList = {
 
 -- Returns why a phase cannot run with this driver and backend, or nil.
 local function missingRequirement(ctx, phase)
-   if phase.usesPrepare and ctx.testConn.prepare == nil then
-      return "driver has no prepare()"
-   end
-   if phase.usesBindApi and not dbutil.hasBindApi(ctx) then
+   if (phase.usesPrepare or phase.usesBindApi)
+      and not dbutil.hasBindApi(ctx) then
       return dbutil.noBindApiReason
    end
    for _, field in ipairs(phase.needs or {}) do

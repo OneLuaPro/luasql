@@ -19,7 +19,7 @@
 --                       the driver option prefetch set to 0 and 1000:
 --                       with 1000, hundreds of rows may still come from
 --                       the client buffer before the error; skipped if
---                       the driver has no option prefetch
+--                       the backend declares no option prefetch
 --   killWithStmt        kill, then execute a prepared statement
 --   killStmtCursor      with autocommit on and off in turn: a prepared
 --                       statement with an open cursor over many rows,
@@ -526,9 +526,10 @@ local caseList = {
    { name = "killThenAutocommit", run = killThenAutocommitCase },
 }
 
--- True if the driver has the connection option prefetch.
-local function hasPrefetch(conn)
-   return option(conn, "prefetch") ~= nil
+-- True if the backend declares the driver option prefetch; the run
+-- checks at its start that the driver has it (dbutil.checkDriverApi).
+local function hasPrefetch(ctx)
+   return dbutil.expectsOption(ctx.backend, "prefetch")
 end
 
 -- Runs all cases, prints failures, limits, skips and a summary.
@@ -541,8 +542,8 @@ local function runCases(ctx)
       local reason
       if case.usesBindApi and not dbutil.hasBindApi(ctx) then
          reason = dbutil.noBindApiReason
-      elseif case.prefetch and not hasPrefetch(ctx.testConn) then
-         reason = "driver has no option prefetch"
+      elseif case.prefetch and not hasPrefetch(ctx) then
+         reason = "backend declares no option prefetch"
       elseif case.needs and ctx.backend[case.needs] == nil then
          reason = "backend has no " .. case.needs
       end

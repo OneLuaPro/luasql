@@ -97,17 +97,32 @@ local function parseOnly(text)
    return list
 end
 
--- Exit codes, to be evaluated by the orchestrator later on.
+-- Exit codes of the run. exitFailure is a verdict on the driver: a
+-- scenario or the cleanup failed, or the driver does not offer the API
+-- its backend declares. exitNoVerdict is everything else that ends a run
+-- without a verdict: a usage error, a setup error (driver not loadable,
+-- connection, prep step) or an error that escapes a scenario.
 local exitOk = 0
 local exitFailure = 1
-local exitInternalError = 2
+local exitNoVerdict = 2
 -- Exit code of a child process whose scenario skipped itself; only
 -- between parent and child, never the exit code of the run.
 local exitChildSkipped = 10
 
+-- Error handler of the argument parser: the usage and the message,
+-- exit code exitNoVerdict (argparse itself exits with 1).
+local function usageError(parser, msg)
+   io.stderr:write(("%s\n\nError: %s\n"):format(parser:get_usage(), msg))
+   os.exit(exitNoVerdict)
+end
+
 local function parseArguments()
    local parser = argparse("stress", "Stress test runner for LuaSQL drivers.")
    parser:help_max_width(80)
+   parser.error = usageError
+   parser:epilog("Exit codes: 0 passed, 1 a scenario or the cleanup failed"
+                 .. " or the driver does not match its backend, 2 no"
+                 .. " verdict (usage, setup or internal error).")
    parser:argument("dbms", "DBMS to test, selects config/<dbms>.lua and"
                    .. " backend/<dbms>.lua.")
    parser:argument("tier", "Test tier (default: smoke).")
@@ -120,7 +135,8 @@ local function parseArguments()
                .. " one child process per scenario.")
    parser:option("--timeout", "Minutes a scenario may run in its child"
                  .. " process (default: smoke 15, standard 60, nightly"
-                 .. " 240, soak its duration + 30).")
+                 .. " 240, soak its duration + 30; with soak longer than"
+                 .. " the duration).")
       :argname("<minutes>"):convert(tonumber)
    parser:option("--duration", "Minutes tier soak runs (default 240).")
       :argname("<minutes>"):convert(tonumber)
@@ -135,6 +151,14 @@ local function parseArguments()
    end
    if options.duration and options.duration <= 0 then
       parser:error("--duration must be a positive number of minutes")
+   end
+   -- The child of tier soak runs for the duration and a little more.
+   local duration = options.duration or defaultSoakMinutes
+   if options.tier == "soak" and options.timeout
+      and options.timeout <= duration then
+      parser:error(string.format("--timeout (%g min) must be longer than"
+                                 .. " the run time of tier soak (%g min)",
+                                 options.timeout, duration))
    end
    if options.only then
       if options.tier == "soak" then
@@ -224,7 +248,11 @@ end
 -- Runs one scenario on the connections of the session and prints its
 -- result; the caller prints the "scenario <name>:" line. A scenario
 -- that skips itself returns "skipped" and the reason. Returns true if
--- the scenario passed, "skipped" if it skipped itself, else false.
+-- the scenario passed, "skipped" if it skipped itself, false if it
+-- failed, and "error" if it could not be judged: an error escaped
+-- scenario.run (printed with its traceback, so a driver that raises can
+-- be told from a bug of the suite), or the state of the session could
+-- not be read. A failure wins over an error.
 local function runScenario(name, options, session)
    local scenario = require("scenarios." .. name)
    local extra = session.extra
@@ -251,7 +279,7 @@ local function runScenario(name, options, session)
    local snapOk, before = pcall(phases.snapshot, ctx)
    -- Key of backend.memoryLimits.
    phases.scenario = name
-   local ok, result, err = pcall(scenario.run, ctx)
+   local ok, result, err = xpcall(scenario.run, debug.traceback, ctx)
    phases.scenario = nil
    if snapOk and before then
       local after
@@ -262,56 +290,74 @@ local function runScenario(name, options, session)
          before = after
       end
    end
+   -- Without the state of the session the scenario cannot be judged.
+   local noVerdict = false
    if not snapOk then
-      report.print("  warning: ", "cannot read the session state: "
-                   .. tostring(before), "note")
+      report.print("  ERROR: ", "cannot read the session state: "
+                   .. tostring(before), "fail")
+      noVerdict = true
    end
    if not ok then
-      report.print("  internal error: ", result, "fail")
-      return false
+      report.print("  ERROR: ", "error in the scenario: " .. tostring(result),
+                   "fail")
+      return "error"
    end
    if result == "skipped" then
       report.print("  ", "skipped: " .. tostring(err), "skip")
-      return "skipped"
+      return noVerdict and "error" or "skipped"
    end
    if not result then
       report.print("  FAILED: ", err, "fail")
       return false
+   end
+   if noVerdict then
+      return "error"
    end
    report.print("  ", "passed" .. (err and (" (" .. err .. ")") or ""),
                 "pass")
    return true
 end
 
--- The result of a run of scenarios: true, or nil and the failed
--- scenarios; the skipped scenarios are listed before, as a line of
--- their own.
-local function runResult(failed, skipped)
+-- The result of a run of scenarios: true, or nil, a message and the
+-- exit code: exitFailure if a scenario failed, else exitNoVerdict if a
+-- scenario ended with an error. The skipped scenarios are listed
+-- before, as a line of their own.
+local function runResult(failed, skipped, errors)
    if #skipped > 0 then
       report.print("", "skipped scenarios: " .. table.concat(skipped, ", "),
                    "skip")
    end
+   local parts = {}
    if #failed > 0 then
-      return nil, "failed scenarios: " .. table.concat(failed, ", ")
+      parts[#parts + 1] = "failed scenarios: " .. table.concat(failed, ", ")
+   end
+   if #errors > 0 then
+      parts[#parts + 1] = "scenarios with errors: "
+         .. table.concat(errors, ", ")
+   end
+   if #parts > 0 then
+      return nil, table.concat(parts, "; "),
+         #failed > 0 and exitFailure or exitNoVerdict
    end
    return true
 end
 
 -- Runs all scenarios in this process, one after the other on the
--- connections of the session. Returns true if all of them passed, or nil
--- and an error message.
+-- connections of the session. Returns what runResult returns.
 local function runInline(options, session)
-   local failed, skipped = {}, {}
+   local failed, skipped, errors = {}, {}, {}
    for _, name in ipairs(scenariosOf(options)) do
       print(string.format("scenario %s:", name))
       local result = runScenario(name, options, session)
       if result == "skipped" then
          skipped[#skipped + 1] = name
+      elseif result == "error" then
+         errors[#errors + 1] = name
       elseif not result then
          failed[#failed + 1] = name
       end
    end
-   return runResult(failed, skipped)
+   return runResult(failed, skipped, errors)
 end
 
 local function minutesText(minutes)
@@ -391,7 +437,9 @@ end
 
 -- Evaluates how a child process ended and prints what the child could
 -- not print itself. Returns nil if the scenario passed, "skipped" if it
--- skipped itself, otherwise the entry for the list of failed scenarios.
+-- skipped itself, "error" if the child ended without a verdict
+-- (exitNoVerdict), otherwise the entry for the list of failed
+-- scenarios.
 local function childOutcome(name, result, minutes)
    if result.killed then
       report.print("  HANGING: ", string.format("no result after %s, child"
@@ -405,10 +453,10 @@ local function childOutcome(name, result, minutes)
          return "skipped"
       elseif result.code == exitFailure then
          return name
-      elseif result.code == exitInternalError then
-         report.print("  FAILED: ", "the child process could not run the"
-                      .. " scenario, see the message above", "fail")
-         return name
+      elseif result.code == exitNoVerdict then
+         report.print("  ERROR: ", "no verdict on the scenario (setup or"
+                      .. " internal error), see the message above", "fail")
+         return "error"
       end
    end
    report.print("  CRASHED: ", describeCrash(result.code, result.signal),
@@ -417,10 +465,9 @@ local function childOutcome(name, result, minutes)
 end
 
 -- Runs each scenario in a child process of its own. A crash or a hang
--- ends only that scenario. Returns true if all scenarios passed, or nil
--- and an error message.
+-- ends only that scenario. Returns what runResult returns.
 local function runIsolated(options, uv, minutes)
-   local failed, skipped = {}, {}
+   local failed, skipped, errors = {}, {}, {}
    for _, name in ipairs(scenariosOf(options)) do
       print(string.format("scenario %s:", name))
       -- The child writes to the same stdout, so everything printed here
@@ -431,16 +478,18 @@ local function runIsolated(options, uv, minutes)
       if result then
          entry = childOutcome(name, result, minutes)
       else
-         report.print("  internal error: ", err, "fail")
-         entry = name
+         report.print("  ERROR: ", err, "fail")
+         entry = "error"
       end
       if entry == "skipped" then
          skipped[#skipped + 1] = name
+      elseif entry == "error" then
+         errors[#errors + 1] = name
       elseif entry then
          failed[#failed + 1] = entry
       end
    end
-   return runResult(failed, skipped)
+   return runResult(failed, skipped, errors)
 end
 
 -- The text of the run header line "encryption:" for the test
@@ -462,8 +511,9 @@ end
 -- Loads config, backend and driver, opens the connections and runs the
 -- prep step. Every opened handle is appended to 'handles', so the caller
 -- can close them in any case. A child process (--child) prints nothing
--- and skips the prep step. Returns a session table, or nil and an error
--- message.
+-- and skips the prep step. Returns a session table, or nil, an error
+-- message and the exit code: exitFailure if the driver does not match
+-- its backend (a verdict on the driver), else exitNoVerdict.
 local function openSession(options, handles, cleanups)
    local say = options.child and function() end or print
    local config, configErr = settings.loadModule("config", options.dbms)
@@ -549,10 +599,13 @@ local function openSession(options, handles, cleanups)
    -- The driver must offer what the backend declares (bind API,
    -- options); otherwise the run stops here with a verdict on the
    -- driver.
-   local api, apiErr = dbutil.checkDriverApi(backend, driver, testConn)
-   if not api then
+   local api, apiErr, unchecked = dbutil.checkDriverApi(backend, driver,
+                                                         testConn)
+   if not api and unchecked then
+      return nil, "cannot check the driver API: " .. apiErr
+   elseif not api then
       report.print("api:    ", "FAILED: " .. apiErr, "fail")
-      return nil, "driver API: " .. apiErr
+      return nil, "driver API: " .. apiErr, exitFailure
    end
    say("api:    " .. api)
 
@@ -677,12 +730,12 @@ local function releaseConnections(session)
 end
 
 -- Main sequence of the parent process: opens the session, then runs the
--- scenarios in child processes or in this process. Returns true, or nil
--- and an error message.
+-- scenarios in child processes or in this process. Returns true, or nil,
+-- an error message and the exit code (exitNoVerdict if not given).
 local function run(options, handles, cleanups)
-   local session, err = openSession(options, handles, cleanups)
+   local session, err, code = openSession(options, handles, cleanups)
    if not session then
-      return nil, err
+      return nil, err, code
    end
    if options.inline then
       print("mode:   all scenarios in this process (--inline)")
@@ -729,22 +782,25 @@ end
 
 -- Child process (--child <scenario>): opens its own connections and runs
 -- the one scenario. Returns the exit code: exitOk if it passed,
--- exitChildSkipped if it skipped itself, exitFailure if it failed,
--- exitInternalError if it could not run.
+-- exitChildSkipped if it skipped itself, exitFailure if it failed or
+-- the driver does not match its backend, exitNoVerdict if it could not
+-- be judged.
 local function childMain(options)
    suppressCrashDialog()
    -- Unbuffered, so nothing printed is lost if the process crashes.
    io.stdout:setvbuf("no")
    local handles = {}
    local ok, code = pcall(function()
-      local session, err = openSession(options, handles)
+      local session, err, sessionCode = openSession(options, handles)
       if not session then
          io.stderr:write("error: ", tostring(err), "\n")
-         return exitInternalError
+         return sessionCode or exitNoVerdict
       end
       local result = runScenario(options.child, options, session)
       if result == "skipped" then
          return exitChildSkipped
+      elseif result == "error" then
+         return exitNoVerdict
       elseif result then
          return exitOk
       end
@@ -753,7 +809,7 @@ local function childMain(options)
    closeAll(handles)
    if not ok then
       io.stderr:write("internal error: ", tostring(code), "\n")
-      return exitInternalError
+      return exitNoVerdict
    end
    return code
 end
@@ -780,20 +836,22 @@ local function main()
    local handles = {}
    local cleanups = {}
 
-   local ok, runOk, runErr = pcall(run, options, handles, cleanups)
+   local ok, runOk, runErr, runCode = pcall(run, options, handles,
+                                            cleanups)
    -- Cleanups need the open connections, so they run before closeAll.
    local cleanupOk = runCleanups(cleanups)
    closeAll(handles)
 
    printEnd(started)
 
+   -- A failed cleanup is a verdict and wins over an exit without one.
    if not ok then
       io.stderr:write("internal error: ", tostring(runOk), "\n")
-      os.exit(exitInternalError)
+      os.exit(cleanupOk and exitNoVerdict or exitFailure)
    end
    if not runOk then
       io.stderr:write("error: ", tostring(runErr), "\n")
-      os.exit(exitFailure)
+      os.exit(cleanupOk and (runCode or exitNoVerdict) or exitFailure)
    end
    if not cleanupOk then
       os.exit(exitFailure)

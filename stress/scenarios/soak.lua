@@ -13,7 +13,9 @@
 -- and dips do not count), as growth per hour. A slope above its limit
 -- fails. The server counters and the sessions of the test user must be
 -- the same at the end. In tier smoke the scenario runs one minute to
--- check that it works, without a leak verdict.
+-- check that it works, without a leak verdict; so does a run with too
+-- few samples after the warm-up. The result then says "passed (no leak
+-- verdict)".
 --
 -- Runs in tier soak (ctx.soakMinutes, default 240) and for a minute in
 -- tier smoke; skipped in the other tiers. ctx.csvPath (optional) gets
@@ -304,7 +306,8 @@ end
 
 -- Prints the result of one memory series. Growth over the limit is a
 -- problem, or with reason (backend.soakLimits.memory) a known
--- limitation: then it returns true.
+-- limitation: then it returns true. A series without a verdict (tier
+-- smoke, too few samples after the warm-up) sets state.noVerdict.
 local function evaluateSeries(state, label, key, limit, problems, reason)
    local xs, ys = {}, {}
    local first, last
@@ -326,11 +329,13 @@ local function evaluateSeries(state, label, key, limit, problems, reason)
    local text = string.format("start %.0f KB, end %.0f KB", first, last)
    if not state.verdict then
       report.print(prefix, text .. " (no leak verdict in tier smoke)")
+      state.noVerdict = true
       return
    end
    if #xs < minVerdictSamples then
       report.print(prefix, text .. string.format(", %d samples after the"
                    .. " warm-up, too few for a verdict", #xs), "note")
+      state.noVerdict = true
       return
    end
    local slope = trend.theilSen(xs, ys, #xs, maxSlopeSamples) * 3600
@@ -569,9 +574,17 @@ function soak.run(ctx)
    if #problems > 0 then
       return nil, table.concat(problems, "; ")
    end
+   -- The text in brackets after "passed".
+   local notes = {}
+   if state.noVerdict then
+      notes[#notes + 1] = "no leak verdict"
+   end
    if limitCount > 0 then
-      return true, string.format("%d known limitation%s", limitCount,
-                                 limitCount > 1 and "s" or "")
+      notes[#notes + 1] = string.format("%d known limitation%s", limitCount,
+                                        limitCount > 1 and "s" or "")
+   end
+   if #notes > 0 then
+      return true, table.concat(notes, ", ")
    end
    return true
 end

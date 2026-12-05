@@ -42,8 +42,8 @@
 --                        stays the SQL of the backend
 --                        Both are a limit without a call if the driver
 --                        waits for locks without a limit
---                        (concurrencyLimits.noLockTimeout, Firebird):
---                        in one thread they would hang
+--                        (concurrencyLimits.noLockTimeout; no backend
+--                        sets it now): in one thread they would hang
 --   lockReleasedOnClose  closing A releases its lock
 --   lockReleasedOnGc     so does collecting A
 --   walReader            on a database of its own in WAL mode
@@ -92,8 +92,9 @@ local interleaveRows = 3
 local lockWaitSeconds = 1
 local hangSeconds = 10
 
--- With a wait time set by backend.concLockWaitSetup, the wait must
--- take at least this share of it (the timer of the DBMS is not exact).
+-- With a wait time set by backend.lockTimeoutOption or
+-- backend.concLockWaitSetup, the wait must take at least this share of
+-- it (the timer of the DBMS is not exact).
 local minWaitShare = 0.8
 
 -- Full GC cycles at most until a connection is collected.

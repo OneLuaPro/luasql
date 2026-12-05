@@ -31,7 +31,14 @@
 -- bytes (needs ffi), which Windows does not trim, unlike the working set
 -- that luv reports as rss; elsewhere the rss (needs luv). The first
 -- iterations are a warm-up and not measured, so one-time allocations do
--- not count as growth.
+-- not count as growth. A phase whose iterations are all warm-up (count
+-- <= warm-up) measures no memory at all and says so: no verdict on the
+-- process memory and the Lua heap, the server counters are judged as
+-- usual. So it is with connectionLoss in tier smoke (20 iterations),
+-- threads.laneLoop below nightly (warm-up 300) and
+-- cursorLifecycle.commitCursor in smoke (50 iterations). The first
+-- sample does not move: the steps of a thread pool in its warm-up would
+-- look like growth.
 --
 -- The memory of the process does not grow smoothly: the heap takes
 -- memory from the system in blocks and gives it back later, so the
@@ -92,7 +99,10 @@ local warmupIterations = 50
 -- Growth limits per phase: the trend of the process, the difference of
 -- the Lua heap. A leak crosses the process limit at about 1 MB over the
 -- measured iterations: about 105 bytes per iteration in a phase of
--- 10 000 iterations, about 11 bytes in one of 100 000.
+-- 10 000 iterations, about 11 bytes in one of 100 000. These numbers are
+-- per allocation of a step: the phases of volume find the smallest
+-- leaks per execute in every tier, while a phase of 500 iterations in
+-- smoke finds a leak per call only from about 2.3 KB.
 local processLimitKb = 1024
 local luaLimitKb = 64
 
@@ -101,10 +111,7 @@ local luaLimitKb = 64
 -- measured iterations than samples takes a sample after every
 -- iteration, at most trendSamples of them (e.g. 49 in a phase of 100
 -- iterations with a warm-up of 50). With fewer than minTrendSamples, the
--- difference is judged instead of the trend: a phase whose warm-up
--- covers all its iterations, such as laneLoop (warm-up 300) or killLoop
--- in tier smoke (20 iterations, the warm-up is cut to the count), has
--- only the samples before and after and reports no trend.
+-- difference is judged instead of the trend.
 local trendSamples = 60
 local minTrendSamples = 5
 
@@ -374,13 +381,14 @@ end
 -- Returns a table with processBefore and processAfter (nil if the
 -- memory of the process cannot be measured), luaBefore, luaAfter,
 -- trendKb (nil with too few samples) and measured (the iterations
--- after the warm-up). Raises an error on failure.
+-- after the warm-up); only notMeasured = true if all iterations are
+-- warm-up. Raises an error on failure.
 local function measureRound(ctx, phase, count, round)
    local shared
    if phase.setup then
       shared = phase.setup(ctx)
    end
-   local warmup = math.min(phase.warmup or warmupIterations, count)
+   local warmup = phase.warmup or warmupIterations
    -- Rounded up, so the samples spread over all measured iterations.
    local interval = math.max(1, (count - warmup + trendSamples - 1)
                                 // trendSamples)
@@ -397,6 +405,9 @@ local function measureRound(ctx, phase, count, round)
       end
    end
    local result = { measured = count - warmup }
+   if count <= warmup then
+      result = { notMeasured = true }
+   end
    for i = 1, count do
       local ok, err = pcall(phase.step, ctx, i, shared)
       if not ok then
@@ -407,15 +418,22 @@ local function measureRound(ctx, phase, count, round)
          error(string.format("%siteration %d: %s", round, i,
                              tostring(err)), 0)
       end
-      if i == warmup then
-         result.processBefore, result.luaBefore = memoryUsage()
-         addSample(i, result.processBefore)
-      elseif i > warmup and i < count and (i - warmup) % interval == 0 then
-         addSample(i, (memoryUsage()))
+      -- All iterations warm-up (notMeasured): no samples.
+      if not result.notMeasured then
+         if i == warmup then
+            result.processBefore, result.luaBefore = memoryUsage()
+            addSample(i, result.processBefore)
+         elseif i > warmup and i < count
+            and (i - warmup) % interval == 0 then
+            addSample(i, (memoryUsage()))
+         end
       end
    end
    if phase.finish then
       phase.finish(ctx, shared)
+   end
+   if result.notMeasured then
+      return result
    end
    -- memoryUsage runs two full GC cycles: an object finalized in the
    -- first one may keep another one reachable until the second, e.g. a
@@ -505,7 +523,7 @@ local function runPhase(ctx, phase, count, sid)
          end
       end
    end
-   for _, result in ipairs({ first, second }) do
+   for _, result in ipairs(first.notMeasured and {} or { first, second }) do
       local luaGrowthKb = result.luaAfter - result.luaBefore
       if luaGrowthKb > luaLimitKb then
          error(string.format("Lua heap grew by %.0f KB", luaGrowthKb), 0)
@@ -523,6 +541,11 @@ local function runPhase(ctx, phase, count, sid)
          parts[#parts + 1] = string.format("%s %d -> %d", counter.label,
                                            before[i], after[i])
       end
+   end
+   if first.notMeasured then
+      parts[#parts + 1] = "memory not measured (all iterations are"
+         .. " warm-up)"
+      return table.concat(parts, ", "), limitReason
    end
    if first.processBefore then
       local text = memory.label .. " " .. describeProcess(first)

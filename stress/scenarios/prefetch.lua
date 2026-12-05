@@ -1174,8 +1174,8 @@ local caseList = {
 
 -- Returns why a case or phase is skipped, or nil.
 local function skipReason(ctx, entry)
-   if entry.usesPrepare and ctx.testConn.prepare == nil then
-      return "driver has no prepare()"
+   if entry.usesPrepare and not dbutil.hasBindApi(ctx) then
+      return dbutil.noBindApiReason
    end
    if entry.needsTrips and not ctx.sid then
       return "round trips not checked (needs the admin connection and"

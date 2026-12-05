@@ -531,8 +531,8 @@ local function runCases(ctx)
    for _, case in ipairs(list) do
       local prefix = string.format("    %-17s ", case.name)
       local reason
-      if case.usesPrepare and ctx.testConn.prepare == nil then
-         reason = "driver has no prepare()"
+      if case.usesPrepare and not dbutil.hasBindApi(ctx) then
+         reason = dbutil.noBindApiReason
       elseif case.needs and ctx.backend[case.needs] == nil then
          reason = "backend has no " .. case.needs
       elseif case.skip then

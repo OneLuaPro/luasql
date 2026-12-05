@@ -445,16 +445,16 @@ Scenarios with slow steps use fewer iterations, e.g. one logon per iteration; ea
 
 ### Options
 
-| Option                 | Effect                                                                                                    |
-| ---------------------- | --------------------------------------------------------------------------------------------------------- |
-| `--only <scenarios>`   | run only these scenarios, comma separated, in the order given; not with tier `soak`                       |
-| `--keep`               | keep the test environment of the preparation step after the run                                           |
-| `--inline`             | run all scenarios in this process, one after the other on the same connections                           |
-| `--timeout <minutes>`  | time a scenario may run in its child process before it is stopped                                          |
-| `-v`, `--verbose`      | also list the cases that passed                                                                            |
-| `--duration <minutes>` | run time of tier `soak` (default 240)                                                                      |
-| `--csv <file>`         | tier `soak`: write one line per sample to this file                                                        |
-| `-h`, `--help`         | show all options                                                                                           |
+| Option                 | Effect                                                                                                                                          |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--only <scenarios>`   | run only these scenarios, comma separated, in the order given; not with tier `soak`                                                             |
+| `--keep`               | keep the test environment of the preparation step after the run                                                                                 |
+| `--inline`             | run all scenarios in this process, one after the other on the same connections                                                                  |
+| `--timeout <minutes>`  | time a scenario may run in its child process before it is stopped; with tier `soak` longer than the run time (`--duration`), else a usage error |
+| `-v`, `--verbose`      | also list the cases that passed                                                                                                                 |
+| `--duration <minutes>` | run time of tier `soak` (default 240)                                                                                                           |
+| `--csv <file>`         | tier `soak`: write one line per sample to this file                                                                                             |
+| `-h`, `--help`         | show all options                                                                                                                                |
 
 ### Examples
 
@@ -483,7 +483,7 @@ Scenarios with slow steps use fewer iterations, e.g. one logon per iteration; ea
 
 ## Output
 
-The first line shows the start time, the last lines the end time, the run time and `done` or an error. In between, one block per scenario: the phases with their counters and memory, the cases that failed or hit a limit, and the result of the scenario: `passed`, `FAILED`, or `skipped: <reason>` for a scenario that cannot run with this backend or setup (e.g. `connectionLoss` without `killSession`). A skipped scenario does not count as passed; before the end, the line `skipped scenarios: ...` lists them, as the error line lists the failed ones.
+The first line shows the start time, the last lines the end time, the run time and `done` or an error. In between, one block per scenario: the phases with their counters and memory, the cases that failed or hit a limit, and the result of the scenario: `passed`, `FAILED`, `ERROR: <message>` for a scenario that could not be judged (an error escaped the scenario, shown with its traceback, or the state of the session could not be read), or `skipped: <reason>` for a scenario that cannot run with this backend or setup (e.g. `connectionLoss` without `killSession`). A skipped scenario does not count as passed; before the end, the line `skipped scenarios: ...` lists them, as the error line lists the failed scenarios and those with errors.
 
 Before the first scenario, the run header names the DBMS and its driver, the tier, the connections, the API of the driver (`api:`, see [Driver API](#driver-api)), the number mode (`numbers:`) and the version of the server (`server:`). For a DBMS with a network connection the line `encryption:` follows: the encryption of the test connection as the DBMS names it, or `none`. The line is information only and never fails a run; if the backend cannot find out, it says `unknown` with the reason, e.g. `unknown (ORA-00942: ...)`. A file DBMS (SQLite, DuckDB) has no such line. The backend supplies the text with its function `encryption`; the queries are those below.
 
@@ -506,7 +506,15 @@ For TLS the text is the protocol version and the cipher as the DBMS gives them. 
 
 Colors use the console API on Windows and ANSI sequences elsewhere, only when the output is a terminal. `NO_COLOR` turns them off, `FORCE_COLOR` turns ANSI colors on (not on Windows).
 
-Exit codes: 0 all scenarios passed or were skipped (limits do not count), 1 a scenario or the cleanup failed, or the driver does not offer the API its backend declares, 2 internal error of the suite. A driver that does not match its backend is a verdict on the driver, so it stays 1, also once setup and usage errors get 2.
+### Exit codes
+
+| Code | Meaning                                                                                                                                                                       |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | all scenarios passed or were skipped; limits do not count                                                                                                                     |
+| 1    | a verdict on the driver: a scenario failed (also `CRASHED` or `HANGING`), the cleanup failed, or the driver does not offer the API its backend declares (`api:    FAILED`)  |
+| 2    | no verdict: a usage error (wrong arguments, e.g. a `--timeout` not longer than the soak duration), a setup error (driver not loadable, connection, preparation step) or a scenario with `ERROR`; 1 wins if a scenario failed as well |
+
+The help (`-h`) names the codes as well.
 
 ### Driver API
 
@@ -528,6 +536,7 @@ After connecting, the run checks both directions on the test connection: with th
 
 - **A scenario is reported as `HANGING`.** Its child process gave no result within the timeout of the tier and was stopped. Run it alone with `--only <scenario> --verbose` to see where it stops; a longer `--timeout` helps if the server is just slow.
 - **A scenario is reported as `CRASHED`.** Its child process crashed: on Windows it ends with an exit code such as `0xC0000005` (access violation), elsewhere with a signal such as `SIGSEGV`. This is always worth a closer look: the driver or the client library crashed.
+- **A scenario is reported as `ERROR`.** The suite could not judge it: an error escaped the scenario (the traceback shows whether a driver call raised it or the suite has a bug), or the state of the test session could not be read on the admin connection. The run ends with exit code 2 unless another scenario failed.
 - **`api:    FAILED: ...`** before the first scenario: the driver does not offer what its backend declares, e.g. a build without the bind API or with an option the backend does not know; see [Driver API](#driver-api). Check the driver build first; if the driver changed on purpose, the backend must declare it.
 - **A run was aborted** (Ctrl+C, power loss). The next run finds the state file of the preparation step and restores the original server settings; see [`doc/prep.md`](doc/prep.md).
 - **Reporting a `FAILED`**, e.g. to the driver developer: include the output line with the message, the tier, the versions of driver, client library and server, and the command that reproduces it, e.g. `lua stress.lua oracle smoke --only params --verbose`.
@@ -1006,7 +1015,7 @@ Why 60 samples: each sample starts with two full garbage collections. Between sa
 
 The heap may also settle slowly, for example when blocks of very different sizes alternate: then the memory grows for 100 000 iterations and more and stops after that (measured with large temporary CLOBs: about 7 bytes per read over the first 50 000 reads, none over the next 350 000). A phase whose trend is above the limit therefore runs a second round of the same length right away; only a trend above the limit in both rounds counts as a leak. The output then shows both, e.g. for phase `clobRead` of a nightly run `private bytes +2528 KB (trend +1568 KB), second round +1864 KB (trend +576 KB)`: the trend falls from round to round, as with a heap that settles; a leak grows the same in both rounds. The insert phases of scenario `volume` cannot run twice and are judged by their first round.
 
-The phase fails if the trend of the process is above 1024 KB, in both rounds if there is a second one, or if the Lua heap, which does not jump, grows by more than 64 KB. A leak crosses the limit at about 1 MB over the measured iterations: about 105 bytes per iteration in a phase of 10 000 iterations, about 11 bytes in one of 100 000; over the band of the LOB phases, a leak of 20 bytes per iteration is still found in tier `nightly`. A phase with fewer measured iterations than samples takes a sample after every iteration. Phases with fewer than 5 samples after their warm-up are judged by the difference, e.g. `killLoop` in tier `smoke` (20 iterations) or `laneLoop` below tier `nightly` (warm-up 300).
+The phase fails if the trend of the process is above 1024 KB, in both rounds if there is a second one, or if the Lua heap, which does not jump, grows by more than 64 KB. A leak crosses the limit at about 1 MB over the measured iterations: about 105 bytes per iteration in a phase of 10 000 iterations, about 11 bytes in one of 100 000; over the band of the LOB phases, a leak of 20 bytes per iteration is still found in tier `nightly`. A phase with fewer measured iterations than samples takes a sample after every iteration. These numbers are per allocation of a step: in every tier the phases of `volume` find the smallest leaks per execute, while in tier `smoke` a phase of 500 iterations finds a leak per call only from about 2.3 KB. Phases with fewer than 5 samples after their warm-up are judged by the difference. A phase whose iterations are all warm-up measures no memory and says `memory not measured (all iterations are warm-up)`, with no verdict on the process memory and the Lua heap; its server counters are judged as usual. So it is with `connectionLoss` in tier `smoke` (20 iterations), `threads.laneLoop` below tier `nightly` (warm-up 300) and `cursorLifecycle.commitCursor` in tier `smoke` (50 iterations).
 
 An embedded DBMS may keep data of a phase in the process itself, e.g. DuckDB the rows of a table that grows during the phase; the phase cannot tell such data from a leak. A backend can name such phases with a reason (`backend.memoryLimits`, keyed `<scenario>.<phase>`): their process memory is then shown and reported as a limit with that reason, while the Lua heap, the counters and the data are judged as usual. So far this holds for phases `bulkInsert`, `lobInsert` and `bigRollback` of scenario `volume` with DuckDB, see [`doc/volume.md`](doc/volume.md).
 

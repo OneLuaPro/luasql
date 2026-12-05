@@ -265,8 +265,8 @@ local caseList = {
 
 -- Why a case is skipped, or nil.
 local function skipReason(ctx, case)
-   if case.usesPrepare and ctx.testConn.prepare == nil then
-      return "driver has no prepare()"
+   if case.usesPrepare and not dbutil.hasBindApi(ctx) then
+      return dbutil.noBindApiReason
    end
    if case.needsAdmin and not ctx.adminConn then
       return "needs the admin connection"

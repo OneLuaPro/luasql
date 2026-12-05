@@ -44,7 +44,7 @@ Every 10 minutes a progress line shows the rounds and the latest sample. At the 
 
 Any failed call in a round, on the test connection or in a thread, ends the scenario with an error that names the round.
 
-In tier `smoke` the run is too short for a verdict: the memory lines show only the start and end values, and the counters are compared from the first sample after 10 seconds, because a DBMS may open the cursors of the prepared statements only at their first execute.
+In tier `smoke` the run is too short for a verdict: the memory lines show only the start and end values, and the counters are compared from the first sample after 10 seconds, because a DBMS may open the cursors of the prepared statements only at their first execute. A soak run with fewer than 6 samples after its warm-up gets no verdict either (`too few for a verdict`); in both cases the result is `passed (no leak verdict)`, not a plain `passed`.
 
 With `--csv <file>` every sample is written as a line with the columns `seconds`, `rounds`, the memory of the process, `lua`, `pga` and one column per server counter; memory in KB.
 
@@ -61,7 +61,7 @@ scenario soak:
   pga             start 2703 KB, end 3407 KB (no leak verdict in tier smoke)
   counters        open cursors 10 -> 10, temp lobs 0 -> 0, open tx 0 -> 0
   sessions        2 -> 2
-  passed
+  passed (no leak verdict)
 ```
 
 ### Reference result
@@ -91,7 +91,7 @@ scenario soak:
   rss             start 5440 KB, end 5824 KB (no leak verdict in tier smoke)
   lua             start 389 KB, end 390 KB (no leak verdict in tier smoke)
   counters        locks 1 -> 1, open tx 0 -> 0
-  passed
+  passed (no leak verdict)
 ```
 
 ### Reference result
@@ -118,7 +118,7 @@ scenario soak:
   lua             start 461 KB, end 461 KB (no leak verdict in tier smoke)
   counters        connections 4 -> 4
   sessions        2 -> 2
-  passed
+  passed (no leak verdict)
 ```
 
 ### Reference result
@@ -150,7 +150,7 @@ scenario soak:
   lua             start 480 KB, end 481 KB (no leak verdict in tier smoke)
   counters        open tx 1 -> 1, prepared 7 -> 7
   sessions        2 -> 2
-  passed
+  passed (no leak verdict)
 ```
 
 ### Reference result

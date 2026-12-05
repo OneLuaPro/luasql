@@ -26,7 +26,7 @@ Each case runs once, with a new connection.
 
 ## Phases
 
-Iterations per phase: smoke 20, standard 200, nightly 1000 (one logon and one kill per iteration). Extra counter: live sessions of the test user.
+Iterations per phase: smoke 20, standard 200, nightly 1000 (one logon and one kill per iteration). In tier smoke all 20 are warm-up, so the phases say `memory not measured (all iterations are warm-up)`; their server counters are judged as usual. Extra counter: live sessions of the test user.
 
 | Phase      | Each iteration                                                                   | Fails when                                                                                                                          |
 | ---------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
