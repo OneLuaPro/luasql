@@ -323,7 +323,7 @@ end
 function threadsLane.errorWithOpen(spec)
    local link = open(spec)
    local stmt = "no statement"
-   if dbutil.hasBindApi({ testConn = link.conn, driver = link.driver }) then
+   if dbutil.hasBindApi(link) then
       stmt = check("prepare",
                    link.conn:prepare(link.backend.offsetBindQuery))
    end

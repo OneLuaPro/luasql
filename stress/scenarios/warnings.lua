@@ -347,8 +347,8 @@ end
 
 -- ctx: tier, driver, backend, testConn, adminConn (may be nil),
 -- openUserConnection
--- Returns true and optionally a note on known limitations, or nil and an
--- error message.
+-- Returns true and optionally a note on known limitations, "skipped"
+-- and the reason if it skips itself, or nil and an error message.
 function warnings.run(ctx)
    local backend = ctx.backend
    local any = false
@@ -356,10 +356,8 @@ function warnings.run(ctx)
       any = any or missingKey(backend, case.needs) == nil
    end
    if not any then
-      report.print("  ", "skipped: backend has no warning statements"
-                   .. " (warnProcCreate, nullAggregateQuery, graceUser)",
-                   "skip")
-      return true
+      return "skipped", "backend has no warning statements"
+                   .. " (warnProcCreate, nullAggregateQuery, graceUser)"
    end
    local count = iterations[ctx.tier]
    if not count then

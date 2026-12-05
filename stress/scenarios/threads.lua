@@ -837,8 +837,8 @@ local phaseList = {
 
 -- ctx: tier, driver, backend, testConn, adminConn (may be nil),
 -- testUser, openTestConnection, newEnvironment, laneSpec
--- Returns true and optionally a note on known limitations, or nil and an
--- error message.
+-- Returns true and optionally a note on known limitations, "skipped"
+-- and the reason if it skips itself, or nil and an error message.
 function threads.run(ctx)
    local backend = ctx.backend
    local conn = ctx.testConn
@@ -850,19 +850,16 @@ function threads.run(ctx)
    end
    for _, key in ipairs(required) do
       if backend[key] == nil then
-         report.print("  ", "skipped: backend has no " .. key, "skip")
-         return true
+         return "skipped", "backend has no " .. key
       end
    end
    if not (ctx.laneSpec and ctx.openTestConnection and ctx.newEnvironment)
    then
-      report.print("  ", "skipped: runner gives no lane settings", "skip")
-      return true
+      return "skipped", "runner gives no lane settings"
    end
    local lanesOk, lanesErr = loadLanes()
    if not lanesOk then
-      report.print("  ", "skipped: " .. lanesErr, "skip")
-      return true
+      return "skipped", lanesErr
    end
    local count = iterations[ctx.tier]
    if not count then

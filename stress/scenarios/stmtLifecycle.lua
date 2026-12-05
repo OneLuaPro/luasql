@@ -616,11 +616,11 @@ local phaseList = {
 }
 
 -- ctx: tier, driver, backend, testConn, adminConn (may be nil)
--- Returns true, or nil and an error message.
+-- Returns true, "skipped" and the reason if it skips itself, or nil
+-- and an error message.
 function stmtLifecycle.run(ctx)
    if not dbutil.hasBindApi(ctx) then
-      report.print("  ", "skipped: " .. dbutil.noBindApiReason, "skip")
-      return true
+      return "skipped", dbutil.noBindApiReason
    end
    local count = iterations[ctx.tier]
    if not count then

@@ -1063,17 +1063,16 @@ end
 
 -- ctx: tier, driver, backend, testConn, adminConn (may be nil),
 -- smallTablespace (may be nil)
--- Returns true, or nil and an error message.
+-- Returns true, "skipped" and the reason if it skips itself, or nil
+-- and an error message.
 function volume.run(ctx)
    local backend = ctx.backend
    local conn = ctx.testConn
    if not dbutil.hasBindApi(ctx) then
-      report.print("  ", "skipped: " .. dbutil.noBindApiReason, "skip")
-      return true
+      return "skipped", dbutil.noBindApiReason
    end
    if backend.volTableCreate == nil then
-      report.print("  ", "skipped: backend has no volume table", "skip")
-      return true
+      return "skipped", "backend has no volume table"
    end
    local rowCount = rowCounts[ctx.tier]
    if not rowCount then

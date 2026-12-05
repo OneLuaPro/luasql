@@ -831,14 +831,13 @@ local phaseList = {
 
 -- ctx: tier, driver, backend, testConn, adminConn (may be nil),
 -- testUser, openTestConnection (may be nil)
--- Returns true and optionally a note on known limitations, or nil and an
--- error message.
+-- Returns true and optionally a note on known limitations, "skipped"
+-- and the reason if it skips itself, or nil and an error message.
 function transactions.run(ctx)
    local backend = ctx.backend
    local conn = ctx.testConn
    if backend.txTableCreate == nil then
-      report.print("  ", "skipped: backend has no transaction table", "skip")
-      return true
+      return "skipped", "backend has no transaction table"
    end
    local count = iterations[ctx.tier]
    if not count then

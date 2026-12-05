@@ -15,7 +15,7 @@ The suite is written for several DBMS. Everything specific to one DBMS lives in 
 | `luasql.odbc`     | PostgreSQL (psqlODBC), MariaDB (Connector/ODBC) | available |
 | `luasql.ado`      | PostgreSQL, MariaDB (ADO, MSDASQL and the ODBC drivers above) | available; no bind API (decision of 25 November 2026) |
 
-Many scenarios depend on prepared statements (`conn:prepare`, `stmt:execute`), which all drivers of this fork offer except `luasql.ado` (no bind API, on purpose). The suite detects at run time what a driver offers and skips what it cannot test. The suite was written alongside the further development of LuaSQL in [this fork](https://github.com/OneLuaPro/luasql) and relies on its extensions (prepared statements, `stmt:reset()`, `conn:setoption()`); it does not necessarily work with the official LuaSQL release of the [Lunar Modules project](https://github.com/lunarmodules/luasql).
+Many scenarios depend on prepared statements (`conn:prepare`, `stmt:execute`), which all drivers of this fork offer except `luasql.ado` (no bind API, on purpose). Each backend declares what its driver offers, and the run checks at its start that the driver matches (see [Driver API](#driver-api)); what the backend declares as absent is skipped. The suite was written alongside the further development of LuaSQL in [this fork](https://github.com/OneLuaPro/luasql) and relies on its extensions (prepared statements, `stmt:reset()`, `conn:setoption()`); it does not necessarily work with the official LuaSQL release of the [Lunar Modules project](https://github.com/lunarmodules/luasql).
 
 This file describes how to prepare and run the suite and how to read its results. Each scenario and step is described in detail, test by test, in its own file under [`doc/`](doc/).
 
@@ -483,9 +483,9 @@ Scenarios with slow steps use fewer iterations, e.g. one logon per iteration; ea
 
 ## Output
 
-The first line shows the start time, the last lines the end time, the run time and `done` or an error. In between, one block per scenario: the phases with their counters and memory, the cases that failed or hit a limit, and the result of the scenario.
+The first line shows the start time, the last lines the end time, the run time and `done` or an error. In between, one block per scenario: the phases with their counters and memory, the cases that failed or hit a limit, and the result of the scenario: `passed`, `FAILED`, or `skipped: <reason>` for a scenario that cannot run with this backend or setup (e.g. `connectionLoss` without `killSession`). A skipped scenario does not count as passed; before the end, the line `skipped scenarios: ...` lists them, as the error line lists the failed ones.
 
-Before the first scenario, the run header names the DBMS and its driver, the tier, the connections, the number mode (`numbers:`) and the version of the server (`server:`). For a DBMS with a network connection the line `encryption:` follows: the encryption of the test connection as the DBMS names it, or `none`. The line is information only and never fails a run; if the backend cannot find out, it says `unknown` with the reason, e.g. `unknown (ORA-00942: ...)`. A file DBMS (SQLite, DuckDB) has no such line. The backend supplies the text with its function `encryption`; the queries are those below.
+Before the first scenario, the run header names the DBMS and its driver, the tier, the connections, the API of the driver (`api:`, see [Driver API](#driver-api)), the number mode (`numbers:`) and the version of the server (`server:`). For a DBMS with a network connection the line `encryption:` follows: the encryption of the test connection as the DBMS names it, or `none`. The line is information only and never fails a run; if the backend cannot find out, it says `unknown` with the reason, e.g. `unknown (ORA-00942: ...)`. A file DBMS (SQLite, DuckDB) has no such line. The backend supplies the text with its function `encryption`; the queries are those below.
 
 | Backend                                     | Read from                                                                                   | Values in the test environment (26 November 2026)                                                                  |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
@@ -506,7 +506,20 @@ For TLS the text is the protocol version and the cipher as the DBMS gives them. 
 
 Colors use the console API on Windows and ANSI sequences elsewhere, only when the output is a terminal. `NO_COLOR` turns them off, `FORCE_COLOR` turns ANSI colors on (not on Windows).
 
-Exit codes: 0 all scenarios passed (limits do not count), 1 a scenario or the cleanup failed, 2 internal error of the suite.
+Exit codes: 0 all scenarios passed or were skipped (limits do not count), 1 a scenario or the cleanup failed, or the driver does not offer the API its backend declares, 2 internal error of the suite. A driver that does not match its backend is a verdict on the driver, so it stays 1, also once setup and usage errors get 2.
+
+### Driver API
+
+The suite expects the bind API of the driver (`conn:prepare`, `luasql.type` and `stmt:reset`) and the options the run relies on. A backend declares only what its driver lacks on purpose, and options named nowhere else, in the key `driverApi`:
+
+| Key | Meaning |
+| ---- | ---- |
+| `driverApi.bindApi` | `false`: the driver has no bind API (`ado_postgres`, `ado_mariadb`, decision of 25 November 2026); the scenarios, cases and phases that need it are skipped. Default `true`. |
+| `driverApi.options` | driver options the run relies on besides `integerOptions` and `lockTimeoutOption`, e.g. `{ "numbers" }` for `oracle` (`settings.useExactNumbers`). |
+
+The expected options are the keys of `integerOptions`, `lockTimeoutOption` and `driverApi.options`: `oracle` `calltimeout`, `lobprefetch`, `numbers`, `prefetch`; `sqlite3` and `firebird` `locktimeout`; the others none.
+
+After connecting, the run checks both directions on the test connection: with the bind API the driver must have `conn:prepare`, `luasql.type` and `stmt:reset` (on a statement of `backend.singleRowQuery`), without it none of `conn:prepare` and `luasql.type`; every expected option must be known to `conn:getoption`, and a backend without options requires that the driver has no `conn:setoption` and no `conn:getoption` (B8 rule 2). The header shows the result, e.g. `api:    bind API yes, options calltimeout, lobprefetch, numbers, prefetch` or `api:    bind API no (declared), no options`. If the driver does not match, the header shows `api:    FAILED: <reason>`, e.g. `driver has no conn:prepare, the backend expects it` or `the driver has conn:setoption or conn:getoption, the backend declares no options (B8 rule 2)`, and the run stops there with exit code 1.
 
 
 ## Troubleshooting
@@ -515,6 +528,7 @@ Exit codes: 0 all scenarios passed (limits do not count), 1 a scenario or the cl
 
 - **A scenario is reported as `HANGING`.** Its child process gave no result within the timeout of the tier and was stopped. Run it alone with `--only <scenario> --verbose` to see where it stops; a longer `--timeout` helps if the server is just slow.
 - **A scenario is reported as `CRASHED`.** Its child process crashed: on Windows it ends with an exit code such as `0xC0000005` (access violation), elsewhere with a signal such as `SIGSEGV`. This is always worth a closer look: the driver or the client library crashed.
+- **`api:    FAILED: ...`** before the first scenario: the driver does not offer what its backend declares, e.g. a build without the bind API or with an option the backend does not know; see [Driver API](#driver-api). Check the driver build first; if the driver changed on purpose, the backend must declare it.
 - **A run was aborted** (Ctrl+C, power loss). The next run finds the state file of the preparation step and restores the original server settings; see [`doc/prep.md`](doc/prep.md).
 - **Reporting a `FAILED`**, e.g. to the driver developer: include the output line with the message, the tier, the versions of driver, client library and server, and the command that reproduces it, e.g. `lua stress.lua oracle smoke --only params --verbose`.
 

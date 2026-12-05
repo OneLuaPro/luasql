@@ -30,11 +30,14 @@
 --
 -- luasql.ado has no bind API (decision of 25 November 2026, see
 -- doc/ldoc/manual/10-ado.md): no conn:prepare, no luasql.type, and
--- conn:execute takes the SQL text only. The scenarios, cases and phases
--- that need them are skipped (dbutil.hasBindApi); the backend holds
--- the keys of the others. Since task stress-ado-literal, threads,
--- concurrency and transactions run with literal SQL, without their
--- cases and phases of prepared statements.
+-- conn:execute takes the SQL text only; no driver options either. The
+-- backend declares this (driverApi), and the run checks at its start
+-- that the driver has none of it (dbutil.checkDriverApi). The
+-- scenarios, cases and phases that need the bind API are skipped
+-- (dbutil.hasBindApi); the backend holds the keys of the others. Since
+-- task stress-ado-literal, threads, concurrency and transactions run
+-- with literal SQL, without their cases and phases of prepared
+-- statements.
 --
 -- Connector/ODBC gives the whole result of a query to the client: an
 -- error in any row comes at the execute, and a cursor reads on after a
@@ -189,6 +192,9 @@ local commitHeap = "the process heap grows once by several MB during"
    .. " 1 000 000 commits (probes adoprobe-stress5/6/7, 2026-12-04)"
 
 return {
+   -- What luasql.ado lacks on purpose: the bind API (conn:prepare,
+   -- luasql.type, stmt:reset); it has no options either (none declared).
+   driverApi = { bindApi = false },
    sourceName = sourceName,
    connectArgs = connectArgs,
    -- e.g. 12.3.4-MariaDB

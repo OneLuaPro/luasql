@@ -138,23 +138,111 @@ function dbutil.checkTempLobs(ctx, phase)
 end
 
 -- Why a scenario, case or phase that passes typed parameters
--- ({ value, types.int }) is skipped without the bind API.
-dbutil.noBindApiReason = "driver has no bind API (conn:prepare and"
-   .. " luasql.type)"
+-- ({ value, types.int }) is skipped where the backend declares no bind
+-- API (backend.driverApi.bindApi = false).
+dbutil.noBindApiReason = "driver has no bind API (backend.driverApi)"
 
--- True if the driver has the bind API: conn:prepare and luasql.type,
--- the type constants of the pairs { value, type } that the scenarios
--- bind. A driver with prepare() but without luasql.type (luasql.odbc
--- before bindapi-odbc) takes the paths of a driver without prepare():
--- literals where a scenario has them, otherwise skipped. ctx is the
--- context of the runner (ctx.driver) or that of a scenario (ctx.types);
--- both have testConn.
+-- True if the backend expects the bind API of its driver: conn:prepare,
+-- luasql.type (the type constants of the pairs { value, type }) and
+-- stmt:reset. The default; a backend declares its absence with
+-- driverApi = { bindApi = false }.
+function dbutil.expectsBindApi(backend)
+   return (backend.driverApi or {}).bindApi ~= false
+end
+
+-- True if the scenarios may use the bind API: as the backend declares
+-- it (dbutil.expectsBindApi). The run checks at its start that the
+-- driver matches the declaration (dbutil.checkDriverApi). ctx is the
+-- context of the runner or that of a scenario; both have backend.
 function dbutil.hasBindApi(ctx)
-   local types = ctx.types
-   if types == nil and ctx.driver then
-      types = ctx.driver.type
+   return dbutil.expectsBindApi(ctx.backend)
+end
+
+-- The driver options the run relies on, sorted: the keys of
+-- backend.integerOptions, backend.lockTimeoutOption and
+-- backend.driverApi.options (an option named nowhere else, e.g.
+-- numbers of oracle). Empty for a driver without options.
+function dbutil.expectedOptions(backend)
+   local set, list = {}, {}
+   local function add(name)
+      if name ~= nil and not set[name] then
+         set[name] = true
+         list[#list + 1] = name
+      end
    end
-   return ctx.testConn.prepare ~= nil and types ~= nil
+   for _, name in ipairs((backend.driverApi or {}).options or {}) do
+      add(name)
+   end
+   for name in pairs(backend.integerOptions or {}) do
+      add(name)
+   end
+   add(backend.lockTimeoutOption)
+   table.sort(list)
+   return list
+end
+
+-- Checks that the driver offers what the backend declares, in both
+-- directions: the bind API (conn:prepare, luasql.type, stmt:reset on a
+-- statement of backend.singleRowQuery) if expected, none of it if the
+-- backend declares its absence; every expected option (getoption must
+-- know it), and no setoption or getoption at all if none is expected
+-- (B8 rule 2). driver is the module of the driver, conn the test
+-- connection. Returns the text for the run header, or nil and the
+-- reason why the driver does not match.
+function dbutil.checkDriverApi(backend, driver, conn)
+   local bindApi = dbutil.expectsBindApi(backend)
+   if bindApi then
+      if conn.prepare == nil then
+         return nil, "driver has no conn:prepare, the backend expects it"
+      end
+      if driver.type == nil then
+         return nil, "driver has no luasql.type, the backend expects it"
+      end
+      local stmt, err = conn:prepare(backend.singleRowQuery)
+      if not stmt then
+         return nil, "prepare of backend.singleRowQuery failed: "
+            .. tostring(err)
+      end
+      local hasReset = stmt.reset ~= nil
+      stmt:close()
+      if not hasReset then
+         return nil, "driver has no stmt:reset, the backend expects it"
+      end
+   else
+      if conn.prepare ~= nil then
+         return nil, "the driver has conn:prepare, the backend declares"
+            .. " none (driverApi.bindApi)"
+      end
+      if driver.type ~= nil then
+         return nil, "the driver has luasql.type, the backend declares"
+            .. " none (driverApi.bindApi)"
+      end
+   end
+   local options = dbutil.expectedOptions(backend)
+   if #options == 0 then
+      if conn.setoption ~= nil or conn.getoption ~= nil then
+         return nil, "the driver has conn:setoption or conn:getoption,"
+            .. " the backend declares no options (B8 rule 2)"
+      end
+   else
+      if conn.setoption == nil or conn.getoption == nil then
+         return nil, "driver has no conn:setoption or conn:getoption,"
+            .. " the backend expects the options "
+            .. table.concat(options, ", ")
+      end
+      for _, name in ipairs(options) do
+         -- getoption raises an error for an option the driver does not
+         -- know.
+         if not pcall(conn.getoption, conn, name) then
+            return nil, "driver has no option " .. name
+               .. ", the backend expects it"
+         end
+      end
+   end
+   return string.format("bind API %s, %s",
+                        bindApi and "yes" or "no (declared)",
+                        #options == 0 and "no options"
+                           or "options " .. table.concat(options, ", "))
 end
 
 -- Overwrites the stack slots that a function which has returned used,

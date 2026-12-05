@@ -571,15 +571,13 @@ end
 -- ctx: tier, driver, backend, testConn, adminConn (may be nil),
 -- testUser, openTestConnection, newEnvironment, openFailingConnection,
 -- laneSpec, exclusiveFile
--- Returns true and optionally a note on known limitations, or nil and an
--- error message.
+-- Returns true and optionally a note on known limitations, "skipped"
+-- and the reason if it skips itself, or nil and an error message.
 function connectionLifecycle.run(ctx)
    local backend = ctx.backend
    if not (ctx.openTestConnection and ctx.newEnvironment
            and ctx.openFailingConnection) then
-      report.print("  ", "skipped: runner gives no connection functions",
-                   "skip")
-      return true
+      return "skipped", "runner gives no connection functions"
    end
    local count = iterations[ctx.tier]
    if not count then

@@ -1549,18 +1549,16 @@ local function runBlocks(ctx, cases)
 end
 
 -- ctx: tier, driver, backend, testConn, adminConn (may be nil)
--- Returns true and optionally a note on known limitations, or nil and an
--- error message.
+-- Returns true and optionally a note on known limitations, "skipped"
+-- and the reason if it skips itself, or nil and an error message.
 function dataTypes.run(ctx)
    local backend = ctx.backend
    local conn = ctx.testConn
    if not dbutil.hasBindApi(ctx) then
-      report.print("  ", "skipped: " .. dbutil.noBindApiReason, "skip")
-      return true
+      return "skipped", dbutil.noBindApiReason
    end
    if backend.typesTableCreate == nil then
-      report.print("  ", "skipped: backend has no test table", "skip")
-      return true
+      return "skipped", "backend has no test table"
    end
 
    local typesCtx = {

@@ -4,7 +4,7 @@ Checks the connection option `prefetch` of the driver: the number of rows the cl
 
 Which value a query uses is seen in the round trips of the test session, read on the admin connection. With prefetch 1 a row or two need one round trip, with 1000 a whole block needs one. Without the admin connection the cases check the data only.
 
-The scenario uses the values 0 (no prefetch), 1, 100, 1000 and 1 000 000 (more rows than any result has). It sets the value of the test connection back after each case and phase. It is skipped if the driver has no option `prefetch`; cases and phases with a prepared statement are skipped without `conn:prepare`.
+The scenario uses the values 0 (no prefetch), 1, 100, 1000 and 1 000 000 (more rows than any result has). It sets the value of the test connection back after each case and phase. It is skipped if the backend declares no option `prefetch` (see [Driver API](../README.md#driver-api)); with other integer options (`backend.integerOptions`, e.g. `locktimeout`) only `optionValues` runs; cases and phases with a prepared statement are skipped without `conn:prepare`.
 
 ## Cases
 

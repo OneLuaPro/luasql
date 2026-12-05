@@ -164,6 +164,9 @@ return {
       .. " JOIN v$statname n ON n.statistic# = s.statistic#"
       .. " WHERE n.name = 'SQL*Net roundtrips to/from client'"
       .. " AND s.sid = %d",
+   -- Driver options the run relies on besides the integer options
+   -- below: numbers (settings.useExactNumbers reads numbers exact).
+   driverApi = { options = { "numbers" } },
    -- Integer options of luasql.oci8 (prefetch, optionValues). The valid
    -- values of calltimeout stop no call between set and restore.
    integerOptions = {

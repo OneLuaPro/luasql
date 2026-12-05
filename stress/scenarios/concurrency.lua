@@ -659,20 +659,16 @@ end
 
 -- ctx: tier, driver, backend, testConn, adminConn (may be nil),
 -- openTestConnection
--- Returns true and optionally a note on known limitations, or nil and an
--- error message.
+-- Returns true and optionally a note on known limitations, "skipped"
+-- and the reason if it skips itself, or nil and an error message.
 function concurrency.run(ctx)
    local backend = ctx.backend
    local conn = ctx.testConn
    if backend.concTableCreate == nil then
-      report.print("  ", "skipped: backend has no concurrency table",
-                   "skip")
-      return true
+      return "skipped", "backend has no concurrency table"
    end
    if not ctx.openTestConnection then
-      report.print("  ", "skipped: runner gives no connection functions",
-                   "skip")
-      return true
+      return "skipped", "runner gives no connection functions"
    end
    local count = iterations[ctx.tier]
    if not count then

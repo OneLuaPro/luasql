@@ -8,8 +8,8 @@
 -- as buffers or temporary LOBs that stay when a cursor is closed in the
 -- middle of a block, or as a value that reaches the wrong query.
 --
--- Cases, each runs once (a driver without the option prefetch but with
--- backend.integerOptions runs optionValues only):
+-- Cases, each runs once (a backend that declares no option prefetch but
+-- has backend.integerOptions runs optionValues only):
 --   optionValues     for every integer option (backend.integerOptions,
 --                    else prefetch with the values of this file): the
 --                    value read is an integer; valid values can be set
@@ -96,8 +96,9 @@
 --                 of a block
 --
 -- The value of the test connection is restored after each case and
--- phase. Skipped if the driver has no option "prefetch"; cases and
--- phases with a prepared statement are skipped without conn:prepare.
+-- phase. Skipped if the backend declares no option "prefetch" (see
+-- dbutil.expectedOptions); cases and phases with a prepared statement
+-- are skipped without conn:prepare.
 --
 -- Backend keys of the integer options: integerOptions = { [<option>] =
 -- { valid = { ... }, invalid = { ... } }, ... }, all options to check,
@@ -386,8 +387,15 @@ local function checkIntegerOption(conn, name, spec)
       for _, invalid in ipairs(spec.invalid or {}) do
          local what = string.format("%s %s", type(invalid),
                                     tostring(invalid))
-         local accepted, raised = pcall(conn.setoption, conn, name, invalid)
-         expect(not accepted, what .. ": accepted")
+         local noError, raised, message = pcall(conn.setoption, conn, name,
+                                                invalid)
+         if noError then
+            -- B1: an invalid value is an error of the program, raised.
+            expect(raised ~= nil, string.format("%s: returned nil, msg"
+                      .. " instead of raising (%s)", what,
+                      tostring(message)))
+            expect(false, what .. ": accepted")
+         end
          expect(tostring(raised):find("LuaSQL:", 1, true),
                 what .. ": raised an error without \"LuaSQL:\": "
                    .. tostring(raised))
@@ -1282,11 +1290,11 @@ local phaseList = {
      needs = { "clobRowsLiteral" } },
 }
 
--- A driver without the option prefetch but with other integer options
+-- A backend that declares no option prefetch but other integer options
 -- (backend.integerOptions): the case optionValues only.
 local function runOptionsOnly(ctx)
-   report.print("  note: ", "driver has no option prefetch: optionValues"
-                .. " only", "note")
+   report.print("  note: ", "backend declares no option prefetch:"
+                .. " optionValues only", "note")
    local list = {}
    for _, case in ipairs(caseList) do
       if case.name == "optionValues" then
@@ -1308,28 +1316,31 @@ local function runOptionsOnly(ctx)
 end
 
 -- ctx: tier, driver, backend, testConn, adminConn (may be nil)
--- Returns true and optionally a note on known limitations, or nil and an
--- error message.
+-- Returns true and optionally a note on known limitations, "skipped"
+-- and the reason if it skips itself, or nil and an error message.
 function prefetch.run(ctx)
    local backend = ctx.backend
    local conn = ctx.testConn
-   if conn.getoption == nil or conn.setoption == nil then
-      report.print("  ", "skipped: driver has no options", "skip")
-      return true
+   -- What the backend declares; the run has checked at its start that
+   -- the driver has these options (dbutil.checkDriverApi).
+   local options = dbutil.expectedOptions(backend)
+   if #options == 0 then
+      return "skipped", "backend declares no options"
    end
-   -- An unknown option raises an error.
-   local known, default = pcall(conn.getoption, conn, "prefetch")
-   if not known or default == nil then
+   local hasPrefetch = false
+   for _, name in ipairs(options) do
+      hasPrefetch = hasPrefetch or name == "prefetch"
+   end
+   if not hasPrefetch then
       if backend.integerOptions then
          return runOptionsOnly(ctx)
       end
-      report.print("  ", "skipped: driver has no option prefetch", "skip")
-      return true
+      return "skipped", "backend declares no option prefetch"
    end
+   local default = conn:getoption("prefetch")
    for _, key in ipairs({ "prefetchRowsLiteral", "multiRowBindQuery" }) do
       if backend[key] == nil then
-         report.print("  ", "skipped: backend has no " .. key, "skip")
-         return true
+         return "skipped", "backend has no " .. key
       end
    end
    local count = iterations[ctx.tier]

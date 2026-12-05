@@ -101,6 +101,9 @@ end
 local exitOk = 0
 local exitFailure = 1
 local exitInternalError = 2
+-- Exit code of a child process whose scenario skipped itself; only
+-- between parent and child, never the exit code of the run.
+local exitChildSkipped = 10
 
 local function parseArguments()
    local parser = argparse("stress", "Stress test runner for LuaSQL drivers.")
@@ -219,8 +222,9 @@ local function runCleanups(cleanups)
 end
 
 -- Runs one scenario on the connections of the session and prints its
--- result; the caller prints the "scenario <name>:" line. Returns true if
--- the scenario passed.
+-- result; the caller prints the "scenario <name>:" line. A scenario
+-- that skips itself returns "skipped" and the reason. Returns true if
+-- the scenario passed, "skipped" if it skipped itself, else false.
 local function runScenario(name, options, session)
    local scenario = require("scenarios." .. name)
    local extra = session.extra
@@ -266,6 +270,10 @@ local function runScenario(name, options, session)
       report.print("  internal error: ", result, "fail")
       return false
    end
+   if result == "skipped" then
+      report.print("  ", "skipped: " .. tostring(err), "skip")
+      return "skipped"
+   end
    if not result then
       report.print("  FAILED: ", err, "fail")
       return false
@@ -275,21 +283,35 @@ local function runScenario(name, options, session)
    return true
 end
 
--- Runs all scenarios in this process, one after the other on the
--- connections of the session. Returns true if all of them passed, or nil
--- and an error message.
-local function runInline(options, session)
-   local failed = {}
-   for _, name in ipairs(scenariosOf(options)) do
-      print(string.format("scenario %s:", name))
-      if not runScenario(name, options, session) then
-         failed[#failed + 1] = name
-      end
+-- The result of a run of scenarios: true, or nil and the failed
+-- scenarios; the skipped scenarios are listed before, as a line of
+-- their own.
+local function runResult(failed, skipped)
+   if #skipped > 0 then
+      report.print("", "skipped scenarios: " .. table.concat(skipped, ", "),
+                   "skip")
    end
    if #failed > 0 then
       return nil, "failed scenarios: " .. table.concat(failed, ", ")
    end
    return true
+end
+
+-- Runs all scenarios in this process, one after the other on the
+-- connections of the session. Returns true if all of them passed, or nil
+-- and an error message.
+local function runInline(options, session)
+   local failed, skipped = {}, {}
+   for _, name in ipairs(scenariosOf(options)) do
+      print(string.format("scenario %s:", name))
+      local result = runScenario(name, options, session)
+      if result == "skipped" then
+         skipped[#skipped + 1] = name
+      elseif not result then
+         failed[#failed + 1] = name
+      end
+   end
+   return runResult(failed, skipped)
 end
 
 local function minutesText(minutes)
@@ -368,8 +390,8 @@ local function spawnScenario(uv, options, name, seconds)
 end
 
 -- Evaluates how a child process ended and prints what the child could
--- not print itself. Returns nil if the scenario passed, otherwise the
--- entry for the list of failed scenarios.
+-- not print itself. Returns nil if the scenario passed, "skipped" if it
+-- skipped itself, otherwise the entry for the list of failed scenarios.
 local function childOutcome(name, result, minutes)
    if result.killed then
       report.print("  HANGING: ", string.format("no result after %s, child"
@@ -379,6 +401,8 @@ local function childOutcome(name, result, minutes)
    if result.signal == nil or result.signal == 0 then
       if result.code == exitOk then
          return nil
+      elseif result.code == exitChildSkipped then
+         return "skipped"
       elseif result.code == exitFailure then
          return name
       elseif result.code == exitInternalError then
@@ -396,7 +420,7 @@ end
 -- ends only that scenario. Returns true if all scenarios passed, or nil
 -- and an error message.
 local function runIsolated(options, uv, minutes)
-   local failed = {}
+   local failed, skipped = {}, {}
    for _, name in ipairs(scenariosOf(options)) do
       print(string.format("scenario %s:", name))
       -- The child writes to the same stdout, so everything printed here
@@ -410,14 +434,13 @@ local function runIsolated(options, uv, minutes)
          report.print("  internal error: ", err, "fail")
          entry = name
       end
-      if entry then
+      if entry == "skipped" then
+         skipped[#skipped + 1] = name
+      elseif entry then
          failed[#failed + 1] = entry
       end
    end
-   if #failed > 0 then
-      return nil, "failed scenarios: " .. table.concat(failed, ", ")
-   end
-   return true
+   return runResult(failed, skipped)
 end
 
 -- The text of the run header line "encryption:" for the test
@@ -522,6 +545,16 @@ local function openSession(options, handles, cleanups)
       say(string.format("test:   connected to %s",
                         backend.sourceName(values.test)))
    end
+
+   -- The driver must offer what the backend declares (bind API,
+   -- options); otherwise the run stops here with a verdict on the
+   -- driver.
+   local api, apiErr = dbutil.checkDriverApi(backend, driver, testConn)
+   if not api then
+      report.print("api:    ", "FAILED: " .. apiErr, "fail")
+      return nil, "driver API: " .. apiErr
+   end
+   say("api:    " .. api)
 
    local numbers, numbersErr = settings.useExactNumbers(testConn)
    if not numbers then
@@ -696,7 +729,8 @@ end
 
 -- Child process (--child <scenario>): opens its own connections and runs
 -- the one scenario. Returns the exit code: exitOk if it passed,
--- exitFailure if it failed, exitInternalError if it could not run.
+-- exitChildSkipped if it skipped itself, exitFailure if it failed,
+-- exitInternalError if it could not run.
 local function childMain(options)
    suppressCrashDialog()
    -- Unbuffered, so nothing printed is lost if the process crashes.
@@ -708,7 +742,10 @@ local function childMain(options)
          io.stderr:write("error: ", tostring(err), "\n")
          return exitInternalError
       end
-      if runScenario(options.child, options, session) then
+      local result = runScenario(options.child, options, session)
+      if result == "skipped" then
+         return exitChildSkipped
+      elseif result then
          return exitOk
       end
       return exitFailure

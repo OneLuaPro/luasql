@@ -578,26 +578,22 @@ end
 
 -- ctx: tier, driver, backend, testConn, adminConn, testUser,
 -- openTestConnection, newEnvironment
--- Returns true and optionally a note on known limitations, or nil and an
--- error message.
+-- Returns true and optionally a note on known limitations, "skipped"
+-- and the reason if it skips itself, or nil and an error message.
 function connectionLoss.run(ctx)
    local backend = ctx.backend
    if not ctx.adminConn then
-      report.print("  ", "skipped: needs the admin connection", "skip")
-      return true
+      return "skipped", "needs the admin connection"
    end
    for _, key in ipairs({ "killSession", "serialQuery",
                           "lostConnectionErrors", "liveSessionCountQuery",
                           "manyRowsQuery", "lossTableCreate" }) do
       if backend[key] == nil then
-         report.print("  ", "skipped: backend has no " .. key, "skip")
-         return true
+         return "skipped", "backend has no " .. key
       end
    end
    if not (ctx.openTestConnection and ctx.newEnvironment) then
-      report.print("  ", "skipped: runner gives no connection functions",
-                   "skip")
-      return true
+      return "skipped", "runner gives no connection functions"
    end
    local count = iterations[ctx.tier]
    if not count then

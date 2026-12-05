@@ -383,7 +383,8 @@ end
 
 -- ctx: tier, driver, backend, testConn, adminConn (may be nil),
 -- testUser, openTestConnection, laneSpec, soakMinutes, csvPath
--- Returns true, or nil and an error message.
+-- Returns true, "skipped" and the reason if it skips itself, or nil
+-- and an error message.
 function soak.run(ctx)
    local backend = ctx.backend
    local minutes
@@ -392,13 +393,10 @@ function soak.run(ctx)
    elseif ctx.tier == "smoke" then
       minutes = smokeMinutes
    else
-      report.print("  ", "skipped: runs in tier soak (and for a minute in"
-                   .. " smoke)", "skip")
-      return true
+      return "skipped", "runs in tier soak (and for a minute in smoke)"
    end
    if not dbutil.hasBindApi(ctx) then
-      report.print("  ", "skipped: " .. dbutil.noBindApiReason, "skip")
-      return true
+      return "skipped", dbutil.noBindApiReason
    end
    for _, key in ipairs({ "soakTableCreate", "soakTableDrop", "soakInsert",
                           "soakUpdate", "soakDelete", "soakTypesQuery",
@@ -406,14 +404,11 @@ function soak.run(ctx)
                           "blobQuery", "invalidQuery",
                           "fetchErrorQuery", "multiRowQuery" }) do
       if backend[key] == nil then
-         report.print("  ", "skipped: backend has no " .. key, "skip")
-         return true
+         return "skipped", "backend has no " .. key
       end
    end
    if not ctx.openTestConnection then
-      report.print("  ", "skipped: runner gives no connection functions",
-                   "skip")
-      return true
+      return "skipped", "runner gives no connection functions"
    end
 
    local state = {

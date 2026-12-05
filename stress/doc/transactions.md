@@ -4,7 +4,7 @@ Checks autocommit, commit and rollback: what another session sees, what a failed
 
 "Another session" is the admin connection: it sees only committed rows. Cases that need it are skipped without one. Behavior of the DBMS or the driver that a user might not expect is reported as a limit with its reason, only where the backend declares it (`backend.transactionLimits`); without the key the case fails.
 
-The scenario uses a table `luastress_tx` with a key `id` and a text `v`; it is skipped if the backend has none. Without the bind API (`conn:prepare` and `luasql.type`, e.g. `luasql.ado`) `preparedFollowsMode` and `stmtAcrossCommit` are skipped, `rowCounts` and `rowCountType` check `conn:execute` only, and the phases insert through the literal statement `backend.txInsertLiteral`.
+The scenario uses a table `luastress_tx` with a key `id` and a text `v`; it is skipped if the backend has none. Without the bind API (declared by the backend, `driverApi.bindApi`, e.g. `luasql.ado`) `preparedFollowsMode` and `stmtAcrossCommit` are skipped, `rowCounts` and `rowCountType` check `conn:execute` only, and the phases insert through the literal statement `backend.txInsertLiteral`.
 
 ## Cases
 

@@ -45,7 +45,8 @@
 --   resetUnbound     stmt:reset() without bindings
 --   resetOpenCursor  stmt:reset() with an open cursor raises an error
 --
--- The reset cases are skipped if the driver has no stmt:reset().
+-- stmt:reset() is part of the bind API that the run checks at its
+-- start (dbutil.checkDriverApi).
 -- Behavior of the DBMS or the driver that differs from what a user
 -- would expect counts as a known limitation with its reason
 -- (backend.paramsLimits).
@@ -580,10 +581,9 @@ local caseList = {
    { name = "unbindable", run = rejectedCase("unbindable") },
    { name = "namedKey", run = rejectedCase("namedKey"), withoutNames = true },
    { name = "stringAfterGc", run = stringAfterGcCase },
-   { name = "resetClears", run = resetClearsCase, needsReset = true },
-   { name = "resetUnbound", run = resetUnboundCase, needsReset = true },
-   { name = "resetOpenCursor", run = resetOpenCursorCase,
-     needsReset = true },
+   { name = "resetClears", run = resetClearsCase },
+   { name = "resetUnbound", run = resetUnboundCase },
+   { name = "resetOpenCursor", run = resetOpenCursorCase },
 }
 
 -- Runs all cases, prints failures, limits, skips and a summary.
@@ -593,10 +593,7 @@ local function runCases(ctx)
    local passed, limits, failed, skipped = 0, 0, 0, 0
    for _, case in ipairs(caseList) do
       local prefix = string.format("    %-17s ", case.name)
-      if case.needsReset and not ctx.hasReset then
-         skipped = skipped + 1
-         report.print(prefix, "skipped: driver has no stmt:reset()", "skip")
-      elseif case.needs and ctx.backend[case.needs] == nil then
+      if case.needs and ctx.backend[case.needs] == nil then
          skipped = skipped + 1
          report.print(prefix, "skipped: backend has no " .. case.needs,
                       "skip")
@@ -701,7 +698,7 @@ local function rebindResetStep(ctx, i, stmt)
       expectRebindRow(fetchRow(check(cur, err, "execute()")), text,
                       readBack, "execute()")
    end
-   if i % 5 == 0 and ctx.hasReset then
+   if i % 5 == 0 then
       reset(stmt)
    end
 end
@@ -917,31 +914,18 @@ local phaseList = {
      finish = finishStatement, needs = "paramsNamedQuery" },
 }
 
--- True if the driver's statements have reset().
-local function driverHasReset(conn, sql)
-   local stmt = conn:prepare(sql)
-   if not stmt then
-      return false
-   end
-   local has = stmt.reset ~= nil
-   stmt:close()
-   return has
-end
-
 -- ctx: tier, driver, backend, testConn, adminConn (may be nil)
--- Returns true and optionally a note on known limitations, or nil and an
--- error message.
+-- Returns true and optionally a note on known limitations, "skipped"
+-- and the reason if it skips itself, or nil and an error message.
 function params.run(ctx)
    local backend = ctx.backend
    local conn = ctx.testConn
    if not dbutil.hasBindApi(ctx) then
-      report.print("  ", "skipped: " .. dbutil.noBindApiReason, "skip")
-      return true
+      return "skipped", dbutil.noBindApiReason
    end
    for _, key in ipairs(requiredQueries) do
       if backend[key] == nil then
-         report.print("  ", "skipped: backend has no " .. key, "skip")
-         return true
+         return "skipped", "backend has no " .. key
       end
    end
    local count = iterations[ctx.tier]
@@ -965,7 +949,6 @@ function params.run(ctx)
       testConn = conn,
       adminConn = ctx.adminConn,
       types = ctx.driver.type,
-      hasReset = driverHasReset(conn, backend.bindNumberQuery),
       rejected = rejected,
       rejectedList = rejectedList,
    }
