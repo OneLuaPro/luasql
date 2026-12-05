@@ -361,7 +361,7 @@ return {
    -- second %d, a wait time, is set with threadsLockSetup in
    -- milliseconds); v of row %d. A deadlock gives deadlockError to the
    -- session that waited first, and aborts its transaction
-   -- (threadsLimits). pg_sleep sleeps %d seconds on the server; process
+   -- (deadlockAborts). pg_sleep sleeps %d seconds on the server; process
    -- %d: the first process blocking it (0 for none), and 1 while it
    -- sleeps in pg_sleep.
    threadsTableCreate = "CREATE TABLE luastress_threads"
@@ -378,13 +378,15 @@ return {
    threadsLockSetup = "SET lock_timeout = %d",
    threadsValue = "SELECT v FROM luastress_threads WHERE id = %d",
    deadlockError = "deadlock detected",
-   threadsLimits = {
-      deadlock = {
-         error = abortedError,
-         reason = "the deadlock error aborts the transaction of the"
-            .. " victim in PostgreSQL: its first update is no longer"
-            .. " readable, every statement fails until the rollback",
-      },
+   -- The deadlock aborts the whole transaction of the victim: the commit
+   -- of the victim rolls it back and gives false and the message of
+   -- luasql.postgres (B1a, decision 4 of core-postgres).
+   deadlockAborts = {
+      commit = false,
+      commitError = "transaction was aborted by an earlier error",
+      reason = "the deadlock error aborts the transaction of the victim"
+         .. " in PostgreSQL: every statement fails until it ends, and its"
+         .. " commit rolls it back (false and a message)",
    },
    sleepBlock = "SELECT pg_sleep(%d)",
    blockingSessionQuery = "SELECT coalesce((pg_blocking_pids(%d))[1], 0)",

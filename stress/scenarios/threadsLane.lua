@@ -239,7 +239,11 @@ end
 -- "locked<me>" with its session id, waits for "go<me>", then sets v = me
 -- in row 'second'. If that fails (the deadlock victim), sends "result"
 -- with the error and v of row 'first' as this session sees it, waits for
--- "rollback<me>" and rolls back; returns "victim". Otherwise sends
+-- "rollback<me>" and rolls back; returns "victim". Where the DBMS ends
+-- the whole transaction of the victim (backend.deadlockAborts), the
+-- victim sends "result" with the error only (PostgreSQL refuses every
+-- read until the transaction ends), waits for "commit<me>" and commits;
+-- returns "victim" and what conn:commit() gave. Otherwise sends
 -- "result", commits and returns "survivor" and v of rows 1 and 2.
 function threadsLane.deadlockParty(spec, linda, me, first, second)
    local link = open(spec)
@@ -251,6 +255,13 @@ function threadsLane.deadlockParty(spec, linda, me, first, second)
    waitFor(linda, "go" .. me)
    local ok, err = dbutil.exec(conn, string.format(backend.threadsUpdate, me,
                                                    second))
+   if not ok and backend.deadlockAborts then
+      linda:send("result", { me = me, err = tostring(err) })
+      waitFor(linda, "commit" .. me)
+      local committed, commitErr = conn:commit()
+      close(link)
+      return "victim", committed, commitErr
+   end
    if not ok then
       -- The session must still work after the error.
       local own = value(link, string.format(backend.threadsValue, first))

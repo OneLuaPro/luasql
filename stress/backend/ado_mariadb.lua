@@ -318,7 +318,7 @@ return {
    -- up to innodb_lock_wait_timeout); raise v of row %d by one; lock row
    -- %d with WAIT (second %d in seconds); v of row %d. A deadlock gives
    -- deadlockError to one session and rolls back its whole transaction,
-   -- which frees its locks (threadsLimits): as with luasql.odbc the
+   -- which frees its locks (deadlockAborts): as with luasql.odbc the
    -- commit of the victim returns true (probe adoprobe-stress4.lua,
    -- 2026-11-25: @@in_transaction 0 after the error, the first update
    -- of the victim lost). SLEEP sleeps %d seconds on the server; session
@@ -342,14 +342,17 @@ return {
       .. " FOR UPDATE WAIT %d",
    threadsValue = "SELECT v FROM luastress_threads WHERE id = %d",
    deadlockError = "Deadlock found when trying to get lock",
+   -- As with luasql.odbc: the loss cannot be seen through ODBC (decision
+   -- D1-2), the commit of the victim returns true.
+   deadlockAborts = {
+      commit = true,
+      reason = "InnoDB rolls back the whole transaction of the victim of"
+         .. " a deadlock, which frees its locks: the other session gets"
+         .. " its row at once; luasql.ado cannot report the loss through"
+         .. " MSDASQL and ODBC (decision D1-2): the commit of the victim"
+         .. " returns true",
+   },
    threadsLimits = {
-      deadlock = {
-         error = "must keep its locks",
-         reason = "InnoDB rolls back the whole transaction of the victim"
-            .. " of a deadlock, which frees its locks: the other session"
-            .. " gets its row at once (luasql.ado cannot report it: the"
-            .. " commit of the victim returns true)",
-      },
       envNotSendable = {
          error = "sending an environment through a linda worked",
          reason = "luasql.ado is written in Lua: a linda copies its"

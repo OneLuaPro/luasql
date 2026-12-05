@@ -325,7 +325,7 @@ return {
    -- lock up to innodb_lock_wait_timeout); raise v of row %d by one;
    -- lock row %d with WAIT (second %d in seconds); v of row %d. A
    -- deadlock gives deadlockError to one session and rolls back its
-   -- whole transaction, which frees its locks (threadsLimits). SLEEP
+   -- whole transaction, which frees its locks (deadlockAborts). SLEEP
    -- sleeps %d seconds on the server; session %d: the first session
    -- blocking it (0 for none), and 1 while it sleeps.
    threadsTableCreate = "CREATE TABLE luastress_threads"
@@ -341,14 +341,16 @@ return {
       .. " FOR UPDATE WAIT %d",
    threadsValue = "SELECT v FROM luastress_threads WHERE id = %d",
    deadlockError = "Deadlock found when trying to get lock",
-   threadsLimits = {
-      deadlock = {
-         error = "must keep its locks",
-         reason = "InnoDB rolls back the whole transaction of the victim"
-            .. " of a deadlock, which frees its locks: the other session"
-            .. " gets its row at once (luasql.mysql then returns false"
-            .. " from the commit of the victim)",
-      },
+   -- InnoDB rolls back the whole transaction of the victim (1213):
+   -- luasql.mysql notices it, and the commit of the victim gives false
+   -- and its message (B1a, decision 7 of core-mysql).
+   deadlockAborts = {
+      commit = false,
+      commitError = "transaction was rolled back by an earlier error",
+      reason = "InnoDB rolls back the whole transaction of the victim of"
+         .. " a deadlock, which frees its locks: the other session gets"
+         .. " its row at once, and luasql.mysql returns false from the"
+         .. " commit of the victim",
    },
    sleepBlock = "SELECT SLEEP(%d)",
    blockingSessionQuery = "SELECT COALESCE((SELECT b.trx_mysql_thread_id"

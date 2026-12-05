@@ -31,7 +31,14 @@
 --                     gets backend.deadlockError, its session works on
 --                     and its first update stays (only the statement is
 --                     rolled back); the other one waits until the victim
---                     rolls back, then goes on
+--                     rolls back, then goes on. Where the DBMS ends the
+--                     whole transaction of the victim
+--                     (backend.deadlockAborts), checked in full and
+--                     reported as a limit: the victim gets
+--                     deadlockError, the survivor commits, the commit of
+--                     the victim gives what the key says (commit, and
+--                     the message commitError), and the server holds
+--                     the survivor's values only
 --   killDuringCall    the session of a lane that sleeps on the server
 --                     is killed: the call must come back with a lost
 --                     connection error at once, close must work
@@ -490,6 +497,76 @@ local function lockWaitCase(ctx)
           .. ", expected 1 (the holder's commit)")
 end
 
+-- v of row id of the threads table on the server, read through the test
+-- connection (autocommit on).
+local function serverValue(ctx, id)
+   local value, err = dbutil.queryValue(ctx.testConn, string.format(
+      ctx.backend.threadsValue, id))
+   check("read row " .. id, value, err)
+   return math.tointeger(tonumber(value))
+end
+
+-- The deadlock where the DBMS ends the whole transaction of the victim
+-- and frees its locks (backend.deadlockAborts: commit, what the
+-- victim's conn:commit() must give; commitError, a pattern of its
+-- message if commit is false; reason). The two results come in any
+-- order: the victim gets deadlockError and commits as soon as it has
+-- reported, the survivor gets its row, commits and reads its values;
+-- the server holds the survivor's values in both rows, nothing of the
+-- victim. All of it holds: the limit with the reason of the key.
+local function deadlockAbortsCase(ctx, party, aborts)
+   local victim, survivor
+   for _ = 1, 2 do
+      local result = waitMessage(ctx, "result", deadlockSeconds, "deadlock")
+      expect(result ~= nil, string.format("no result of a lane within %d s",
+                                          deadlockSeconds))
+      if result.err then
+         expect(victim == nil, string.format("both lanes got an error"
+                   .. " (lane %d: %s; lane %d: %s)", victim and victim.me
+                   or 0, victim and victim.err or "", result.me,
+                   result.err))
+         victim = result
+         ctx.linda:send("commit" .. result.me, true)
+      else
+         expect(survivor == nil, "no lane got an error: the deadlock was"
+                .. " not reported")
+         survivor = result
+      end
+   end
+   expect(victim.err:find(ctx.backend.deadlockError) ~= nil, string.format(
+          "lane %d: unexpected error: %s", victim.me, victim.err))
+   local role, committed, commitErr = join(party[victim.me], messageSeconds,
+                                           "lane " .. victim.me)
+   expect(role == "victim", string.format("lane %d returned %s", victim.me,
+                                          tostring(role)))
+   local what = string.format("lane %d: commit of the victim gave %s, %s",
+                              victim.me, tostring(committed),
+                              tostring(commitErr))
+   if aborts.commit then
+      expect(committed == true, what .. ", expected true")
+   else
+      expect(committed == false and type(commitErr) == "string"
+                and commitErr ~= "",
+             what .. ", expected false and a message (B1a)")
+      expect(aborts.commitError == nil
+                or commitErr:find(aborts.commitError) ~= nil,
+             what .. ", expected the message " .. tostring(aborts.commitError))
+   end
+   local other = survivor.me
+   local role2, v1, v2 = join(party[other], messageSeconds, "lane " .. other)
+   expect(role2 == "survivor" and v1 == other and v2 == other,
+          string.format("lane %d: %s, rows %s and %s, expected survivor"
+                        .. " and %d in both", other, tostring(role2),
+                        tostring(v1), tostring(v2), other))
+   for id = 1, 2 do
+      local value = serverValue(ctx, id)
+      expect(value == other, string.format("row %d on the server is %s,"
+                .. " expected %d (the survivor's commit, nothing of the"
+                .. " victim)", id, tostring(value), other))
+   end
+   return "limit", aborts.reason
+end
+
 local function deadlockCase(ctx)
    resetTable(ctx)
    local party = {
@@ -505,6 +582,10 @@ local function deadlockCase(ctx)
    waitBlocked(ctx, party[1], sid1, sid2, "lane 1")
    ctx.linda:send("go2", true)
 
+   local aborts = ctx.backend.deadlockAborts
+   if aborts then
+      return deadlockAbortsCase(ctx, party, aborts)
+   end
    local first = waitMessage(ctx, "result", deadlockSeconds, "deadlock")
    if first.err == nil then
       -- The other lane must have got an error; its locks were released
