@@ -181,8 +181,9 @@ local vectorColumns = { "v3", "v64", "vi8", "vbin", "vsp" }
 -- errorMatch (backend key of a Lua pattern that the error of such a case
 -- must match; without the key in the backend any error is fine),
 -- needsTimeZone, checkServer (also check the value stored on the
--- server), literal (true: an SQL literal from backend.typeLiterals is
--- written instead of param; without one the case is skipped), fetchMode
+-- server, read as text through backend.numberAsText), literal (true:
+-- an SQL literal from backend.typeLiterals is written instead of
+-- param; without one the case is skipped), fetchMode
 -- ("a", "na" or "multi"), exactRead (exact in float mode, too),
 -- needs (backend keys the case needs), rowid (ROWID case, see
 -- runRowidCase; with iot and store), checkHex (also check the bytes
@@ -947,6 +948,18 @@ local function columnTypeProblem(expected, actual)
                         expected)
 end
 
+-- The SQL expression that reads the number in column as text on the
+-- server. backend.numberAsText is a format with one %s for the column,
+-- or a function(column) that returns the expression, for SQL that needs
+-- the column more than once.
+local function numberAsText(backend, column)
+   local form = backend.numberAsText
+   if type(form) == "function" then
+      return form(column)
+   end
+   return string.format(form, column)
+end
+
 -- Reads an expression of row id. Returns true and the value (nil for
 -- NULL), or nil and an error message.
 -- The third result is the column type the driver reports.
@@ -1250,7 +1263,7 @@ local function runCase(ctx, id, case)
    local stored
    if case.checkServer then
       local textOk, text = readValue(ctx, id,
-         string.format(ctx.backend.numberAsText, case.column))
+         numberAsText(ctx.backend, case.column))
       if textOk then
          stored = { text = tostring(text), value = tonumber(text) }
       else

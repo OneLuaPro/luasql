@@ -15,7 +15,7 @@ For every case the scenario writes one row, reads it back with `cur:fetch` and c
 
 - the value, and for a number also its Lua subtype (integer or float), see below;
 - the column type the driver reports (`cur:getcoltypes()`) against `backend.columnTypes`;
-- for numbers, also the value as stored on the server, read as text (`backend.numberAsText`): it tells whether a wrong result was lost while binding or while reading;
+- for numbers, also the value as stored on the server, read as text (`backend.numberAsText`, either a format with one `%s` for the column, e.g. `"CAST(%s AS TEXT)"`, or a function that takes the column and returns the SQL expression, for an expression that needs the column more than once): it tells whether a wrong result was lost while binding or while reading;
 - for some types, the text of the value on the server: timestamps with local time zone, intervals, binary data as hex digits, JSON, vectors.
 
 A case is a limit instead of a failure if it hits a documented limitation of the DBMS or its client library; the reasons come from the backend (see [DBMS-Specific Notes](../README.md#dbms-specific-notes) in the README). A case "fails cleanly" when the write or read returns `nil` and an error message without crashing.

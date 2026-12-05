@@ -29,7 +29,7 @@ The declared types give the affinity of each column; `cur:getcoltypes()` reports
 
 Missing, so their cases are skipped: `bf` (no single precision), `tstz`, `tsltz` (no time zones), `iym`, `ids` (no intervals), `r` (a row id is an integer, there is nothing to store it as), the index-organized table of `rowidLogical` and the unsupported types `LONG` and `LONG RAW`.
 
-The stored value of a number is read with `CAST(n AS TEXT)`, which gives a `REAL` with as many digits as it needs to read back the same double. Binary data is read as hex with `hex()`, a JSON value as it is stored. The row id is the integer `rowid`.
+The stored value of a number is read with `CASE typeof(n) WHEN 'real' THEN printf('%!.17g', n) ELSE CAST(n AS TEXT) END` (`backend.numberAsText` as a function, since it needs the column three times): a `REAL` with 17 significant digits, enough to read back the same double, other values as text. `CAST(n AS TEXT)` alone gives a `REAL` with only 15 digits in older SQLite (3.45.1: eight cases of the numbers fail with it). Binary data is read as hex with `hex()`, a JSON value as it is stored. The row id is the integer `rowid`.
 
 ## SQL literals
 

@@ -520,9 +520,17 @@ return {
    -- %s is the column.
    blobLargeInsert = "INSERT INTO luastress_types (id, %s)"
       .. " VALUES (?1, unhex(replace(printf('%%.*c', ?3, 'x'), 'x', ?2)))",
-   -- %s is a number column; its exact value as text (SQLite gives a
-   -- REAL with as many digits as it needs to read back the same).
-   numberAsText = "CAST(%s AS TEXT)",
+   -- The exact value of a number column as text: a function of the
+   -- column, since the expression needs it three times. A REAL goes
+   -- through printf with 17 significant digits ('!' lifts the limit of
+   -- 16 digits of SQLite's printf), enough to read back the same double;
+   -- CAST(REAL AS TEXT) gives only 15 digits in older SQLite (e.g.
+   -- 3.45). Other values (INTEGER, NULL) through CAST.
+   numberAsText = function(column)
+      return "CASE typeof(" .. column .. ") WHEN 'real' THEN"
+         .. " printf('%!.17g', " .. column .. ") ELSE CAST("
+         .. column .. " AS TEXT) END"
+   end,
    -- %s is a binary column; its bytes as hex digits, NULL for NULL
    -- (hex(NULL) is an empty string).
    rawAsHex = "(SELECT hex(v) FROM (SELECT %s AS v) WHERE v IS NOT NULL)",
