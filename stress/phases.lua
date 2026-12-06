@@ -53,7 +53,12 @@
 -- reference that a driver takes per call and never frees may stay
 -- below its limit for a long time. Each round therefore also counts the
 -- references in use in the registry (registryRefs) and prints the
--- change as "refs +n"; it is not judged yet.
+-- change as "refs +n". Any growth fails the phase (tolerance 0), under
+-- the rule of the limit: a first round with refs > 0 runs a second one
+-- (unless confirm = false), and the phase fails if refs grew in both
+-- rounds, else in the first, so a reference taken once passes. A phase
+-- whose iterations are all warm-up counts no refs. No backend key
+-- allows growth: a driver that keeps references is a driver defect.
 --
 -- Every sample starts with two full GC cycles (memoryUsage). Between
 -- them, garbage collects until the automatic GC of Lua frees it, and
@@ -536,6 +541,24 @@ local function registryRefs()
    return length - free
 end
 
+-- The change of the references in use in the registry over a round (0
+-- if the round counted none: all iterations warm-up).
+local function refsGrowth(result)
+   if not result.refsBefore then
+      return 0
+   end
+   return result.refsAfter - result.refsBefore
+end
+
+-- "refs +n" of the first round, ", second round +m" if there is one.
+local function describeRefs(first, second)
+   local text = string.format("refs %+d", refsGrowth(first))
+   if second then
+      text = text .. string.format(", second round %+d", refsGrowth(second))
+   end
+   return text
+end
+
 -- Memory change for the output, rounded to whole KB; never "-0".
 local function signedKb(kb)
    return string.format("%+d KB", math.floor(kb + 0.5))
@@ -659,7 +682,8 @@ local function runPhase(ctx, phase, count, sid)
    -- a phase over the limit runs a second round of the same length.
    local second
    local growth = judgedGrowth(first)
-   if growth and growth > processLimitKb and phase.confirm ~= false then
+   if ((growth and growth > processLimitKb) or refsGrowth(first) > 0)
+      and phase.confirm ~= false then
       second = measureRound(ctx, phase, count, "second round, ")
    end
    local after = readServerCounters(ctx, sid)
@@ -710,6 +734,10 @@ local function runPhase(ctx, phase, count, sid)
          error(string.format("Lua heap grew by %.0f KB", luaGrowthKb), 0)
       end
    end
+   -- The registry, under the rule of the limit (tolerance 0).
+   if refsGrowth(first) > 0 and (not second or refsGrowth(second) > 0) then
+      error("Lua registry grows: " .. describeRefs(first, second), 0)
+   end
 
    local parts = { string.format("%d iterations", count) }
    if second then
@@ -737,13 +765,7 @@ local function runPhase(ctx, phase, count, sid)
    end
    local last = second or first
    parts[#parts + 1] = "lua " .. signedKb(last.luaAfter - last.luaBefore)
-   -- Printed only, not judged yet.
-   local refs = string.format("refs %+d", first.refsAfter - first.refsBefore)
-   if second then
-      refs = refs .. string.format(", second round %+d",
-                                   second.refsAfter - second.refsBefore)
-   end
-   parts[#parts + 1] = refs
+   parts[#parts + 1] = describeRefs(first, second)
    return table.concat(parts, ", "), limitReason
 end
 
