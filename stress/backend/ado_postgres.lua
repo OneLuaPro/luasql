@@ -138,9 +138,21 @@ end
 --   +36 KB over 100 000 commits (adoprobe-stress7.vbs).
 -- The Lua heap, open tx and the rows of the phase stay judged; the other
 -- phases of transactions are judged.
-local commitHeap = "the process heap grows once by several MB during"
-   .. " the first commits through ADO and luacom; no growth over"
-   .. " 1 000 000 commits (probes adoprobe-stress5/6/7, 2026-12-04)"
+-- The bound, 2048 KB per round in every tier (batch ado-commit-bound,
+-- 2026-12-06): the growth comes once, whatever the iterations of the
+-- tier, and is not always over at the end of the first round. Both
+-- rounds over 1024 KB, where the limit applies, came twice, both with
+-- ado_mariadb: second rounds +1260 KB (nightly, 2026-12-03) and
+-- +1121 KB (standard); this backend at most +342 KB in a second round
+-- (standard). A leak of more than about 21 bytes per commit in nightly,
+-- 210 in standard, still fails.
+local commitHeap = {
+   reason = "the process heap grows once by several MB through ADO and"
+      .. " luacom, at times still in the second round of the phase; no"
+      .. " growth over 1 000 000 commits (probes"
+      .. " adoprobe-stress5/6/7, 2026-12-04)",
+   perRound = 2048,
+}
 
 return {
    -- What luasql.ado lacks on purpose: the bind API (conn:prepare,
@@ -164,7 +176,6 @@ return {
    transactionCounter = transactionCounter,
    -- The process memory of this phase is a limit (see above).
    memoryLimits = {
-      -- Bound pending (measure on Windows).
       ["transactions.insertCommit"] = commitHeap,
    },
    -- Without binds for conn:execute: row k has k * the first %d
