@@ -80,14 +80,19 @@
 -- call (e.g. Connector/ODBC per TLS connect, CONC-883). Such a phase
 -- cannot tell this from a leak of the driver: the backend names it in
 -- memoryLimits, keyed "<scenario>.<phase>" (phases.scenario is set by
--- the runner), as { reason = ..., perIteration = <bytes> }. Its process
--- memory over the limit is then a limit, shown with the reason, as long
--- as it stays within perIteration x the measured iterations of the
--- round; above that bound the phase fails, under the rule of the limit:
--- in both rounds where there is a second one, else in the first. A
--- plain string (the reason, no bound) is a limit at any height; it is
--- temporary, for a phase whose bound is still to be measured. The Lua
--- heap, the counters and the data are judged as before.
+-- the runner), as { reason = ..., perRound = <KB>, perIteration =
+-- <bytes> }, at least one of the two parts. Its process memory over the
+-- limit is then a limit, shown with the reason, as long as it stays
+-- within the bound of the round: perRound + perIteration x the measured
+-- iterations. perRound fits a growth that comes once per round (e.g. a
+-- heap that ADO and luacom build up during the first commits),
+-- perIteration a loss per connect or call. Above the bound the phase
+-- fails, under the rule of the limit: in both rounds where there is a
+-- second one, else in the first. A plain string (the reason, no bound)
+-- is a limit at any height; it is temporary, for a phase whose bound is
+-- still to be measured. phases.checkMemoryLimits checks the entries
+-- when the run starts. The Lua heap, the counters and the data are
+-- judged as before.
 --
 -- A DBMS in this process may also keep memory after its statements up
 -- to a cap, e.g. DuckDB about 14 MB. A phase that does not fill it
@@ -135,9 +140,40 @@ local phases = {}
 -- the name of the phase the key of backend.memoryLimits.
 phases.scenario = nil
 
+-- Checks the entries of backend.memoryLimits: a string (the reason), or
+-- a table with a string reason and perRound (KB) and/or perIteration
+-- (bytes), each a number >= 0. Returns true, or nil and a message (the
+-- runner ends with a setup error).
+function phases.checkMemoryLimits(backend)
+   for key, limit in pairs(backend.memoryLimits or {}) do
+      local where = string.format("backend.memoryLimits[%q]", key)
+      if type(limit) == "table" then
+         if type(limit.reason) ~= "string" then
+            return nil, where .. ": reason must be a string"
+         end
+         for _, field in ipairs({ "perRound", "perIteration" }) do
+            local value = limit[field]
+            -- value ~= value is NaN.
+            if value ~= nil and (type(value) ~= "number"
+                                 or value ~= value or value < 0) then
+               return nil, string.format("%s: %s must be a number >= 0",
+                                         where, field)
+            end
+         end
+         if limit.perRound == nil and limit.perIteration == nil then
+            return nil, where .. ": needs perRound or perIteration (or a"
+               .. " plain string, bound pending)"
+         end
+      elseif type(limit) ~= "string" then
+         return nil, where .. ": must be a string or a table"
+      end
+   end
+   return true
+end
+
 -- The limit the backend gives for the process memory of this phase
--- (backend.memoryLimits): the reason, and the bound in bytes per
--- measured iteration (nil for the plain string form). nil if none.
+-- (backend.memoryLimits): the reason, and the table with the parts of
+-- its bound (nil for the plain string form). nil if none.
 local function memoryLimit(ctx, phase)
    local limits = ctx.backend and ctx.backend.memoryLimits
    if not limits or not phases.scenario then
@@ -145,9 +181,36 @@ local function memoryLimit(ctx, phase)
    end
    local limit = limits[phases.scenario .. "." .. phase.name]
    if type(limit) == "table" then
-      return limit.reason, limit.perIteration
+      return limit.reason, limit
    end
    return limit
+end
+
+-- A number of the bound for the text: an integer without a fraction.
+local function boundNumber(value)
+   local integer = math.tointeger(value)
+   return integer and string.format("%d", integer)
+      or string.format("%g", value)
+end
+
+-- The bound of a round in KB and its text, from the parts that are set:
+-- e.g. "2048 KB per round", "400 bytes per iteration x 9950 iterations:
+-- 3887 KB", "2048 KB + 16 bytes per iteration x 99950 iterations:
+-- 3610 KB".
+local function memoryBound(limit, measured)
+   local perRound, perIteration = limit.perRound, limit.perIteration
+   local boundKb = (perRound or 0)
+      + (perIteration or 0) * measured / 1024
+   if not perIteration then
+      return boundKb, boundNumber(perRound) .. " KB per round"
+   end
+   local text = string.format("%s bytes per iteration x %d iterations:"
+                              .. " %.0f KB", boundNumber(perIteration),
+                              measured, boundKb)
+   if perRound then
+      text = boundNumber(perRound) .. " KB + " .. text
+   end
+   return boundKb, text
 end
 
 -- Wall clock time in seconds, from luv if there.
@@ -615,7 +678,7 @@ local function runPhase(ctx, phase, count, sid)
    if growth and growth > processLimitKb then
       local secondGrowth = second and judgedGrowth(second)
       if not secondGrowth or secondGrowth > processLimitKb then
-         local reason, perIteration = memoryLimit(ctx, phase)
+         local reason, limit = memoryLimit(ctx, phase)
          local text = string.format("process memory (%s) grows: %s"
                                     .. " over %d iterations",
                                     memory.label, describeProcess(first),
@@ -627,14 +690,11 @@ local function runPhase(ctx, phase, count, sid)
             error(text, 0)
          end
          limitReason = reason
-         if perIteration then
+         if limit then
             -- The same rule as the limit: above the bound in both rounds
-            -- where there is a second one, else in the first.
-            local boundKb = perIteration * first.measured / 1024
-            local bound = string.format("%d bytes per iteration x %d"
-                                        .. " iterations: %.0f KB",
-                                        perIteration, first.measured,
-                                        boundKb)
+            -- where there is a second one, else in the first. Both
+            -- rounds measure the same number of iterations.
+            local boundKb, bound = memoryBound(limit, first.measured)
             if growth > boundKb
                and (not secondGrowth or secondGrowth > boundKb) then
                error(string.format("%s, above the bound of its limit (%s):"

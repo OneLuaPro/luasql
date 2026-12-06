@@ -539,6 +539,10 @@ local function openSession(options, handles, cleanups)
    if not backend then
       return nil, backendErr
    end
+   local limitsOk, limitsErr = phases.checkMemoryLimits(backend)
+   if not limitsOk then
+      return nil, limitsErr
+   end
    local values, valuesErr = settings.read(config)
    if not values then
       return nil, valuesErr
