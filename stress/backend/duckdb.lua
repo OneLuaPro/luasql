@@ -290,17 +290,49 @@ return {
    -- after DROP takes no more than the first time, all is free after
    -- the connections are closed, and no setting keeps it below the
    -- limit (memory_limit, checkpoint_threshold, no primary key,
-   -- threads = 1). Bound pending (measure on Windows): the rate per row
-   -- changes between the tiers, a bound per tier will be needed.
+   -- threads = 1).
+   -- The bounds (phases.lua) rest on 3 runs per tier of --only volume
+   -- on Windows (batch volume-bounds, da75b43, 2026-12-06); the trend
+   -- per round, measured iterations in brackets:
+   -- - bulkInsert, one round: smoke +0 to +300 KB (9950), under the
+   --   limit; standard +4254 to +5119 KB (99 950), about 52 bytes per
+   --   row; nightly +32 193 to +46 080 KB (999 950), about 47 bytes.
+   --   Bound 1024 KB + 80 bytes per row: standard 8833 KB (1.7 x the
+   --   highest trend), nightly 79 145 KB (1.7 x); a leak above about
+   --   34 bytes per row in nightly still fails.
+   -- - bigRollback, two rounds: smoke at most +0 KB, under the limit;
+   --   standard +4800 to +5199 KB in both rounds; nightly +74 799 to
+   --   +76 694 KB, about 79 bytes per row. Bound 1024 KB + 104 bytes per
+   --   row: standard 11 175 KB (2.1 x), nightly 102 581 KB (1.3 x); a
+   --   leak above about 27 bytes per row in nightly still fails.
+   -- - lobInsert, one round, 4000 characters per row: smoke +2993 to
+   --   +3859 KB (950), about 4 KB per row; standard +32 655 to
+   --   +36 363 KB (9950), about 3.7 KB; nightly +50 744 to +55 661 KB
+   --   (99 950), about 0.55 KB: most of the growth comes before the end
+   --   of standard. Bound 56 320 KB + 300 bytes per row: smoke
+   --   56 598 KB, standard 59 235 KB (1.6 x), nightly 85 602 KB
+   --   (1.5 x); a leak above about 0.3 KB per row in nightly still
+   --   fails.
    memoryLimits = {
-      ["volume.bulkInsert"] = "DuckDB keeps the rows of the growing table"
-         .. " in this process, also after checkpoints (about 42 bytes per"
-         .. " row in nightly)",
-      ["volume.bigRollback"] = "DuckDB keeps the rows of the open"
-         .. " transaction in this process; the rollback frees them",
-      ["volume.lobInsert"] = "DuckDB keeps data of the growing table in"
-         .. " this process, here with 4000 characters per row (about"
-         .. " 3.4 KB per row in smoke, 0.4 KB in nightly)",
+      ["volume.bulkInsert"] = {
+         reason = "DuckDB keeps the rows of the growing table in this"
+            .. " process, also after checkpoints (about 50 bytes per row)",
+         perRound = 1024,
+         perIteration = 80,
+      },
+      ["volume.bigRollback"] = {
+         reason = "DuckDB keeps the rows of the open transaction in this"
+            .. " process; the rollback frees them",
+         perRound = 1024,
+         perIteration = 104,
+      },
+      ["volume.lobInsert"] = {
+         reason = "DuckDB keeps data of the growing table in this"
+            .. " process, here with 4000 characters per row (about 4 KB"
+            .. " per row up to 10 000 rows, then much less)",
+         perRound = 56320,
+         perIteration = 300,
+      },
    },
    -- Used by the transaction scenario; %d is an id. txCountOther counts
    -- on the admin connection, its %s is the schema (config.testSchema).
