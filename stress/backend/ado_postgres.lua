@@ -164,6 +164,7 @@ return {
    transactionCounter = transactionCounter,
    -- The process memory of this phase is a limit (see above).
    memoryLimits = {
+      -- Bound pending (measure on Windows).
       ["transactions.insertCommit"] = commitHeap,
    },
    -- Without binds for conn:execute: row k has k * the first %d

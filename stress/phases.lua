@@ -80,9 +80,14 @@
 -- call (e.g. Connector/ODBC per TLS connect, CONC-883). Such a phase
 -- cannot tell this from a leak of the driver: the backend names it in
 -- memoryLimits, keyed "<scenario>.<phase>" (phases.scenario is set by
--- the runner), with the reason. Its process memory over the limit is
--- then a limit, shown with the reason; the Lua heap, the counters and
--- the data are judged as before.
+-- the runner), as { reason = ..., perIteration = <bytes> }. Its process
+-- memory over the limit is then a limit, shown with the reason, as long
+-- as it stays within perIteration x the measured iterations of the
+-- round; above that bound the phase fails, under the rule of the limit:
+-- in both rounds where there is a second one, else in the first. A
+-- plain string (the reason, no bound) is a limit at any height; it is
+-- temporary, for a phase whose bound is still to be measured. The Lua
+-- heap, the counters and the data are judged as before.
 --
 -- A DBMS in this process may also keep memory after its statements up
 -- to a cap, e.g. DuckDB about 14 MB. A phase that does not fill it
@@ -130,14 +135,19 @@ local phases = {}
 -- the name of the phase the key of backend.memoryLimits.
 phases.scenario = nil
 
--- The reason the backend gives for not judging the process memory of
--- this phase (backend.memoryLimits), or nil.
-local function memoryLimitReason(ctx, phase)
+-- The limit the backend gives for the process memory of this phase
+-- (backend.memoryLimits): the reason, and the bound in bytes per
+-- measured iteration (nil for the plain string form). nil if none.
+local function memoryLimit(ctx, phase)
    local limits = ctx.backend and ctx.backend.memoryLimits
    if not limits or not phases.scenario then
       return nil
    end
-   return limits[phases.scenario .. "." .. phase.name]
+   local limit = limits[phases.scenario .. "." .. phase.name]
+   if type(limit) == "table" then
+      return limit.reason, limit.perIteration
+   end
+   return limit
 end
 
 -- Wall clock time in seconds, from luv if there.
@@ -605,16 +615,32 @@ local function runPhase(ctx, phase, count, sid)
    if growth and growth > processLimitKb then
       local secondGrowth = second and judgedGrowth(second)
       if not secondGrowth or secondGrowth > processLimitKb then
-         limitReason = memoryLimitReason(ctx, phase)
-         if not limitReason then
-            local text = string.format("process memory (%s) grows: %s"
-                                       .. " over %d iterations",
-                                       memory.label, describeProcess(first),
-                                       first.measured)
-            if second then
-               text = text .. ", second round " .. describeProcess(second)
-            end
+         local reason, perIteration = memoryLimit(ctx, phase)
+         local text = string.format("process memory (%s) grows: %s"
+                                    .. " over %d iterations",
+                                    memory.label, describeProcess(first),
+                                    first.measured)
+         if second then
+            text = text .. ", second round " .. describeProcess(second)
+         end
+         if not reason then
             error(text, 0)
+         end
+         limitReason = reason
+         if perIteration then
+            -- The same rule as the limit: above the bound in both rounds
+            -- where there is a second one, else in the first.
+            local boundKb = perIteration * first.measured / 1024
+            local bound = string.format("%d bytes per iteration x %d"
+                                        .. " iterations: %.0f KB",
+                                        perIteration, first.measured,
+                                        boundKb)
+            if growth > boundKb
+               and (not secondGrowth or secondGrowth > boundKb) then
+               error(string.format("%s, above the bound of its limit (%s):"
+                                   .. " %s", text, bound, reason), 0)
+            end
+            limitReason = string.format("%s (bound %s)", reason, bound)
          end
       end
    end

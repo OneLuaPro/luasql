@@ -24,11 +24,19 @@
 -- its counters see the locks of every connection).
 -- backend.soakLimits.fetchError (a reason) leaves the failing query out
 -- of the round (scenarios/soakRound.lua); the reason is shown as a known
--- limitation. backend.soakLimits.memory (a reason) does the same for the
--- process memory, if a vendor client library loses memory outside the
--- driver (e.g. per TLS connect, see phases.lua): its growth over the
--- limit is a known limitation, shown with the reason; the Lua heap, the
--- server counters and the sessions are judged as before.
+-- limitation. backend.soakLimits.memory does the same for the process
+-- memory, if a vendor client library loses memory outside the driver
+-- per connect (e.g. per TLS connect, see phases.lua), as { reason = ...,
+-- perConnect = <bytes> }: its growth over the limit is a known
+-- limitation, shown with the reason, as long as the slope stays within
+-- perConnect x the connects per hour of the run; above that bound it
+-- fails. The test process counts its second connections; each lane
+-- connects once every soakRound.connectEvery of its rounds, so its
+-- connects are taken as the rounds of the lanes divided by that (the
+-- first connect of each lane is not counted). A plain string (the
+-- reason, no bound) is a limit at any height, temporary until a bound
+-- is measured. The Lua heap, the server counters and the sessions are
+-- judged as before.
 
 local dbutil = require("dbutil")
 local memory = require("memory")
@@ -306,9 +314,12 @@ end
 
 -- Prints the result of one memory series. Growth over the limit is a
 -- problem, or with reason (backend.soakLimits.memory) a known
--- limitation: then it returns true. A series without a verdict (tier
--- smoke, too few samples after the warm-up) sets state.noVerdict.
-local function evaluateSeries(state, label, key, limit, problems, reason)
+-- limitation: then it returns true. bound (optional, for the reason) is
+-- { kbPerHour = ..., text = ... }: growth above it is a problem again.
+-- A series without a verdict (tier smoke, too few samples after the
+-- warm-up) sets state.noVerdict.
+local function evaluateSeries(state, label, key, limit, problems, reason,
+                              bound)
    local xs, ys = {}, {}
    local first, last
    for k = 1, state.count do
@@ -341,8 +352,13 @@ local function evaluateSeries(state, label, key, limit, problems, reason)
    local slope = trend.theilSen(xs, ys, #xs, maxSlopeSamples) * 3600
    text = text .. string.format(", %+.0f KB per hour (limit %d)", slope,
                                 limit)
-   if slope > limit and reason then
-      report.print(prefix, "limit: " .. text .. "; not judged, " .. reason,
+   if slope > limit and reason and bound and slope > bound.kbPerHour then
+      report.print(prefix, "FAILED: " .. text .. "; above the bound of its"
+                   .. " limit (" .. bound.text .. "): " .. reason, "fail")
+      problems[#problems + 1] = label .. " grows above the bound"
+   elseif slope > limit and reason then
+      report.print(prefix, "limit: " .. text .. "; not judged, " .. reason
+                   .. (bound and (" (bound " .. bound.text .. ")") or ""),
                    "limit")
       return true
    elseif slope > limit then
@@ -351,6 +367,26 @@ local function evaluateSeries(state, label, key, limit, problems, reason)
    else
       report.print(prefix, text, "pass")
    end
+end
+
+-- The reason of backend.soakLimits.memory and its bound (nil for the
+-- plain string form): perConnect bytes x the connects per hour of the
+-- run, the second connections of the test process (state.connects) and
+-- of the lanes (laneRounds / soakRound.connectEvery).
+local function memoryLimit(limit, state, laneRounds, seconds)
+   if type(limit) ~= "table" then
+      return limit
+   end
+   local connects = state.connects
+      + laneRounds // soakRound.connectEvery
+   local perHour = seconds > 0 and connects * 3600 / seconds or 0
+   local kbPerHour = limit.perConnect * perHour / 1024
+   return limit.reason, {
+      kbPerHour = kbPerHour,
+      text = string.format("%d bytes per connect x %.0f connects per hour:"
+                           .. " %.0f KB per hour", limit.perConnect, perHour,
+                           kbPerHour),
+   }
 end
 
 -- Compares the server counters of the first sample after the warm-up
@@ -422,6 +458,8 @@ function soak.run(ctx)
       interval = ctx.tier == "smoke" and smokeSampleSeconds
          or sampleSeconds,
       rounds = 0,
+      -- Second connections of the test process (memoryLimit).
+      connects = 0,
       samples = {},
       lanes = {},
       lastProgress = 0,
@@ -485,6 +523,7 @@ function soak.run(ctx)
       idBase = 0,
       warnings = backend.warnProcCreate ~= nil,
       connectOnce = function()
+         state.connects = state.connects + 1
          local other = check("second connection", ctx.openTestConnection())
          local value, queryErr = dbutil.queryValue(other,
                                                    backend.singleRowQuery)
@@ -555,8 +594,11 @@ function soak.run(ctx)
                 math.floor(last.seconds / 6 + 0.5) / 10))
    local problems = {}
    local limitCount = fetchErrorLimit and 1 or 0
+   local memoryReason, memoryBound = memoryLimit(soakLimits.memory, state,
+                                                 laneRounds, last.seconds)
    if evaluateSeries(state, memory.label or "process", "process",
-                     processLimitKb, problems, soakLimits.memory) then
+                     processLimitKb, problems, memoryReason,
+                     memoryBound) then
       limitCount = limitCount + 1
    end
    evaluateSeries(state, "lua", "lua", luaLimitKb, problems)

@@ -192,6 +192,17 @@ local tlsLeak = "Connector/ODBC 3.2.10 on Windows loses about 250 bytes"
    .. " ma_schannel_client_handshake does not free the ClientHello"
    .. " buffer; MariaDB JIRA CONC-883, formerly ODBC-519), not luasql.odbc"
 
+-- The bounds of these limits (phases.lua, soak.lua): 400 bytes per TLS
+-- connect for the connectionLifecycle phases, one connect per iteration;
+-- they lose 176 to 285 bytes per connect (nightly of 2026-12-05/06;
+-- 227 to 274 in the analysis of CONC-883). The soak has the same 400
+-- bytes per connect (about 215 measured, soak of 60 min).
+-- threads.laneLoop has its own value: it connects 8 times per iteration
+-- in nightly, and its lanes lose more per connect, 300 to 420 bytes
+-- measured, so 500 per connect, 4000 bytes per iteration.
+local tlsConnect = { reason = tlsLeak, perIteration = 400 }
+local tlsLanes = { reason = tlsLeak, perIteration = 4000 }
+
 -- Reasons and overrides of the data type scenario (typeCaseOverrides).
 local doubleColumn = "column n is DOUBLE (luasql.odbc reads DECIMAL,"
    .. " the exact type of MariaDB, as text):"
@@ -257,11 +268,11 @@ return {
    -- The process memory of these phases is not judged (see above); the
    -- Lua heap, the counters and the data are.
    memoryLimits = {
-      ["connectionLifecycle.connectClose"] = tlsLeak,
-      ["connectionLifecycle.connectGc"] = tlsLeak,
-      ["connectionLifecycle.connectScoped"] = tlsLeak,
-      ["connectionLifecycle.envCycle"] = tlsLeak,
-      ["threads.laneLoop"] = tlsLeak,
+      ["connectionLifecycle.connectClose"] = tlsConnect,
+      ["connectionLifecycle.connectGc"] = tlsConnect,
+      ["connectionLifecycle.connectScoped"] = tlsConnect,
+      ["connectionLifecycle.envCycle"] = tlsConnect,
+      ["threads.laneLoop"] = tlsLanes,
    },
    -- Used by prepared statement scenarios; ? is the only placeholder.
    -- bindNumberQuery gives integers back as floats; integers above 2^53
@@ -435,7 +446,9 @@ return {
       fetchError = "fault A of Connector/ODBC 3.2.10: after a query that"
          .. " fails while its result is stored, the full statement cache"
          .. " no longer evicts and every new SQL text fails",
-      memory = tlsLeak,
+      -- The second connections of soak are TLS connects (bound per
+      -- connect, soak.lua).
+      memory = { reason = tlsLeak, perConnect = 400 },
    },
    -- Used by the params scenario. No named placeholders (no
    -- paramsNamedQuery).

@@ -290,7 +290,8 @@ return {
    -- after DROP takes no more than the first time, all is free after
    -- the connections are closed, and no setting keeps it below the
    -- limit (memory_limit, checkpoint_threshold, no primary key,
-   -- threads = 1).
+   -- threads = 1). Bound pending (measure on Windows): the rate per row
+   -- changes between the tiers, a bound per tier will be needed.
    memoryLimits = {
       ["volume.bulkInsert"] = "DuckDB keeps the rows of the growing table"
          .. " in this process, also after checkpoints (about 42 bytes per"

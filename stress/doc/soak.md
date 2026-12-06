@@ -36,7 +36,7 @@ Every 10 minutes a progress line shows the rounds and the latest sample. At the 
 
 | Line                          | Fails when                                                                                                                    |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| private bytes (or rss)        | the robust slope after the warm-up is above 512 KB per hour; with `backend.soakLimits.memory` (a reason) a known limitation    |
+| private bytes (or rss)        | the robust slope after the warm-up is above 512 KB per hour; with `backend.soakLimits.memory` a limitation up to its bound     |
 | lua                           | the slope is above 64 KB per hour                                                                                             |
 | pga                           | the slope is above 256 KB per hour; admin connection and `backend.pgaQuery` only                                              |
 | counters                      | a counter is higher at the end than in the first sample after the warm-up; admin connection only                              |
@@ -176,7 +176,7 @@ Each round runs a new SQL text through `conn:execute` (the offset query with the
 
 The server counters are `open tx` and `prepared`: with `odbc_postgres` the prepared statements of the test session, which works with autocommit off and keeps the seven statements of the round (`open tx 1`, `prepared 7`); with `odbc_mariadb` the bound `prepared beyond cache` (see [`stmtLifecycle`](stmtLifecycle.md)). Both must stay the same from sample to sample.
 
-With `odbc_mariadb` the private bytes are a limit (`backend.soakLimits.memory`): the second connection every 100 rounds, on the test connection and in each lane, connects through TLS, and Connector/C loses about 250 bytes per TLS connect (MariaDB JIRA CONC-883, see [`connectionLifecycle`](connectionLifecycle.md#odbc)). The Lua heap, the counters and the sessions stay judged.
+With `odbc_mariadb` the private bytes are a limit (`backend.soakLimits.memory`): the second connection every 100 rounds, on the test connection and in each lane, connects through TLS, and Connector/C loses about 250 bytes per TLS connect (MariaDB JIRA CONC-883, see [`connectionLifecycle`](connectionLifecycle.md#odbc)). The limit has a bound, `{ reason = ..., perConnect = 400 }`: the soak counts its connects, the second connections of the test process and, for each lane, its rounds divided by 100 (the first connect of each lane is not counted), and the slope may be at most 400 bytes times the connects per hour; above that it fails. The line names the bound, e.g. `(bound 400 bytes per connect x 42000 connects per hour: 16406 KB per hour)`. A plain string instead of the table is a limit without a bound, temporary until one is measured. The Lua heap, the counters and the sessions stay judged.
 
 | Run                                         | Result |
 | ------------------------------------------- | ------ |

@@ -167,11 +167,25 @@ local tlsLeak = "Connector/ODBC 3.2.10 on Windows loses about 250 bytes"
    .. " ma_schannel_client_handshake does not free the ClientHello"
    .. " buffer; MariaDB JIRA CONC-883, formerly ODBC-519), not luasql.ado"
 
+-- The bounds of these limits (phases.lua): 400 bytes per TLS
+-- connect for the connectionLifecycle phases, one connect per iteration;
+-- they lose 176 to 285 bytes per connect (nightly of 2026-12-05/06;
+-- 227 to 274 in the analysis of CONC-883). threads.laneLoop has
+-- its own value: it connects 8 times per iteration in nightly, and its
+-- lanes lose more per connect, 300 to 420 bytes measured, so 500 per
+-- connect, 4000 bytes per iteration.
+local tlsConnect = { reason = tlsLeak, perIteration = 400 }
+local tlsLanes = { reason = tlsLeak, perIteration = 4000 }
+
 -- Why killLoop is no measure of the process memory (memoryLimits).
 local lostLeak = "MSDASQL with Connector/ODBC keeps about 22 KB per"
    .. " connection on which a call failed after the connection was lost,"
    .. " also through ADO without luasql.ado; not with luasql.odbc on the"
    .. " same DSN (probe adoprobe-stress3.lua, 2026-11-25)"
+
+-- Its bound: 30 KB per iteration of killLoop (about 22 KB measured per
+-- lost connection).
+local lostConnect = { reason = lostLeak, perIteration = 30 * 1024 }
 
 -- Why insertCommit is no measure of the process memory (memoryLimits).
 -- In nightly the phase grew by +4.2 to +11.7 MB (2026-11-25 to
@@ -213,12 +227,13 @@ return {
    -- The process memory of these phases is a limit (see above); the Lua
    -- heap, the counters and the sessions are judged.
    memoryLimits = {
-      ["connectionLifecycle.connectClose"] = tlsLeak,
-      ["connectionLifecycle.connectGc"] = tlsLeak,
-      ["connectionLifecycle.connectScoped"] = tlsLeak,
-      ["connectionLifecycle.envCycle"] = tlsLeak,
-      ["connectionLoss.killLoop"] = lostLeak,
-      ["threads.laneLoop"] = tlsLeak,
+      ["connectionLifecycle.connectClose"] = tlsConnect,
+      ["connectionLifecycle.connectGc"] = tlsConnect,
+      ["connectionLifecycle.connectScoped"] = tlsConnect,
+      ["connectionLifecycle.envCycle"] = tlsConnect,
+      ["connectionLoss.killLoop"] = lostConnect,
+      ["threads.laneLoop"] = tlsLanes,
+      -- Bound pending (measure on Windows).
       ["transactions.insertCommit"] = commitHeap,
    },
    -- Without binds for conn:execute: row k has k * the first %d

@@ -33,6 +33,9 @@ local lobEvery = 5
 local gcCursorEvery = 25
 local connectEvery = 100
 local warningEvery = 100
+-- soak counts the second connections of the lanes by it, for the bound
+-- of soakLimits.memory.
+soakRound.connectEvery = connectEvery
 
 -- Seconds a lane waits for the go of the scenario.
 local messageSeconds = 120
