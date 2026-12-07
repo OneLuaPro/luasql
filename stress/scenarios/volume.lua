@@ -27,9 +27,17 @@
 --                  backend has no such table (volBinaryTableCreate).
 --                  Optional: backend.volBinaryDelete runs before each
 --                  insert (DBMS without such a table: the slot of the
---                  row is emptied first), backend.volBinarySetup (a
---                  statement or a list of them) and
---                  backend.volBinaryFinish before and after the phase.
+--                  row is emptied first), backend.volBinarySetup and
+--                  backend.volBinaryFinish (each a statement or a list
+--                  of them) before and after the phase; the finish runs
+--                  also when the setup or the phase fails, so a setting
+--                  does not stay for the phases and cases after it.
+-- and with as many rows as binaryInsert (stringRows):
+--   stringInsert   the same form with luasql.type.string: strings of
+--                  4000, 32767, 32768 and 100000 characters in turn into
+--                  a text column, the keys volString... instead of
+--                  volBinary... (see below). Skipped if the backend has
+--                  no such table (volStringTableCreate).
 -- and with as many rows as binaryInsert (vectorRows):
 --   vectorBind     the vectors of backend.volVectorValues in turn, bound
 --                  as plain strings into a vector column of a temporary
@@ -39,6 +47,11 @@
 --                  table (volVectorTableCreate). Optional:
 --                  backend.volVectorDelete runs before each insert, as
 --                  volBinaryDelete.
+-- The lists of phases (the first five, the two LOB phases,
+-- binaryInsert, stringInsert, vectorBind) have tables of their own and
+-- run one after the other, also when a list before failed; the
+-- transaction a failed phase may leave open is rolled back and
+-- autocommit turned on again before the next list and the cases.
 -- After the phases a line shows the throughput of each phase in rows
 -- per second; it is information, not a check.
 --
@@ -82,6 +95,12 @@
 -- row :1), volVectorValues, a list of { bind = <text to bind>, text =
 -- <text read back> }; volVectorDelete (optional, row :1).
 --
+-- Backend keys of stringInsert: volStringTableCreate,
+-- volStringTableDrop, volStringInsert (id :1, string :2),
+-- volStringSelect (the string of row :1); optional volStringDelete
+-- (row :1), volStringSetup and volStringFinish (each a statement or a
+-- list of them).
+--
 -- Skipped if the driver has no bind API (conn:prepare and luasql.type)
 -- or the backend has no volume table; the tablespace cases are skipped
 -- without small tablespace.
@@ -122,9 +141,24 @@ local binaryRows = {
 -- 1 MB.
 local binarySizes = { 32767, 32768, 100000, 1048576 }
 
--- Every this many rows phase binaryInsert reads the row back, then
--- commits.
+-- Every this many rows phases binaryInsert and stringInsert read the
+-- row back, then commit.
 local binaryCheckEvery = 10
+
+-- Rows of phase stringInsert per tier: as binaryInsert, whose form it
+-- has.
+local stringRows = {
+   smoke = 1000,
+   standard = 1000,
+   nightly = 5000,
+}
+
+-- Characters of the string of each row of stringInsert, in turn: the
+-- size of the LOB phases, both sides of 32767 (where luasql.oci8 binds
+-- otherwise, and the longest plain text Firebird binds) and 100000. No
+-- value of 1 MB: with it the process memory moves in a band of about
+-- 10 MB (see binaryRows).
+local stringSizes = { 4000, 32767, 32768, 100000 }
 
 -- Rows of phase vectorBind per tier: as binaryInsert, so that both
 -- phases compare; the values are at most 32767 bytes of text.
@@ -173,6 +207,17 @@ local function exec(conn, sql, what)
       result:close()
    end
    return result
+end
+
+-- Runs a backend key that is a statement or a list of them; nil runs
+-- nothing.
+local function execList(conn, statements, what)
+   if type(statements) == "string" then
+      statements = { statements }
+   end
+   for _, sql in ipairs(statements or {}) do
+      exec(conn, sql, what)
+   end
 end
 
 local function prepare(conn, sql)
@@ -389,8 +434,9 @@ local function finishLobInsert(ctx, shared)
    finishTiming(ctx, "lobInsert", shared, shared.rows)
 end
 
--- Phase binaryInsert. The binary value of row i: its size from
--- binarySizes, the row number at the start, all byte values after it.
+-- Phases binaryInsert and stringInsert. The binary value of row i: its
+-- size from binarySizes, the row number at the start, all byte values
+-- after it.
 local binaryBlock = {}
 for byte = 0, 255 do
    binaryBlock[#binaryBlock + 1] = string.char(byte)
@@ -404,8 +450,19 @@ local function binaryOf(i)
                                                               size - #head)
 end
 
--- Where a binary value read back differs from the one written.
-local function binaryDifference(value, data)
+-- The string of row i in phase stringInsert: its size from stringSizes,
+-- the row number at the start, letters and digits after it.
+local stringBlock = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+local function longStringOf(i)
+   local size = stringSizes[i % #stringSizes + 1]
+   local head = string.format("str %08d ", i)
+   local body = string.rep(stringBlock, size // #stringBlock + 1)
+   return head .. body:sub(1, size - #head)
+end
+
+-- Where a value read back differs from the one written.
+local function valueDifference(value, data)
    if type(value) ~= "string" then
       return string.format("got %s, expected %d bytes", describe(value),
                            #data)
@@ -418,8 +475,8 @@ local function binaryDifference(value, data)
                         .. " byte %d", #value, #data, at)
 end
 
--- Reads row id of the binary table (or the vector table) back; returns
--- the value.
+-- Reads row id of the binary, string or vector table back; returns the
+-- value.
 local function readBinary(stmt, id)
    local cur, err = stmt:execute({ id })
    check(cur, err, "select")
@@ -431,87 +488,145 @@ local function readBinary(stmt, id)
    return row[1]
 end
 
--- Precheck of binaryInsert: one row is written and read before the
+-- binaryInsert and stringInsert have one form, a slot phase: each row
+-- empties its slot if the backend says so (<prefix>Delete), inserts its
+-- value with the type of the phase (<prefix>Insert), and every
+-- binaryCheckEvery rows it is read back (<prefix>Select), compared and
+-- committed; <prefix>Setup and <prefix>Finish run before and after the
+-- phase. A kind names the phase, the prefix of its backend keys, the
+-- name of its type in luasql.type, the value of row i, and the row of
+-- the largest value.
+local binaryKind = {
+   name = "binaryInsert", prefix = "volBinary", typeName = "binary",
+   valueOf = binaryOf, largestRow = #binarySizes - 1,
+}
+
+local stringKind = {
+   name = "stringInsert", prefix = "volString", typeName = "string",
+   valueOf = longStringOf, largestRow = #stringSizes - 1,
+}
+
+-- The backend key <prefix><suffix> of a slot phase.
+local function slotKey(ctx, kind, suffix)
+   return ctx.backend[kind.prefix .. suffix]
+end
+
+-- Precheck of a slot phase: one row is written and read before the
 -- phase takes its counters, for the internal LOB cursor of the first
 -- read (see primeLobRead). The row has the largest size: a value that
 -- comes with its row (LOB prefetch of the client library) needs no LOB
 -- read, and the cursor would open only in the phase.
-local largestBinaryRow = #binarySizes - 1
+local function primeSlotRead(kind)
+   return function(ctx)
+      local conn = ctx.testConn
+      local id = kind.largestRow
+      local ok, err = pcall(function()
+         setAutocommit(conn, false)
+         local insert = prepare(conn, slotKey(ctx, kind, "Insert"))
+         local query = prepare(conn, slotKey(ctx, kind, "Select"))
+         local deleteSql = slotKey(ctx, kind, "Delete")
+         if deleteSql then
+            local delete = prepare(conn, deleteSql)
+            check(delete:execute(id), nil, "delete")
+            closeStatement(delete)
+         end
+         check(insert:execute(id, { kind.valueOf(id),
+                                    ctx.types[kind.typeName] }),
+               nil, "insert")
+         -- Only read here; the phase checks the values.
+         readBinary(query, id)
+         commit(conn)
+         closeStatement(insert)
+         closeStatement(query)
+      end)
+      pcall(rollback, conn)
+      setAutocommit(conn, true)
+      if not ok then
+         return tostring(err)
+      end
+   end
+end
 
-local function primeBinaryRead(ctx)
+-- Ends a failed setup or finish of a slot phase: rolls back, turns
+-- autocommit on and runs <prefix>Finish, so a setting of <prefix>Setup
+-- does not stay for the phases and cases after it.
+local function abandonSlot(ctx, kind)
    local conn = ctx.testConn
-   local ok, err = pcall(function()
-      setAutocommit(conn, false)
-      local insert = prepare(conn, ctx.backend.volBinaryInsert)
-      local query = prepare(conn, ctx.backend.volBinarySelect)
-      if ctx.backend.volBinaryDelete then
-         local delete = prepare(conn, ctx.backend.volBinaryDelete)
-         check(delete:execute(largestBinaryRow), nil, "delete")
-         closeStatement(delete)
-      end
-      check(insert:execute(largestBinaryRow,
-                           { binaryOf(largestBinaryRow), ctx.types.binary }),
-            nil, "insert")
-      -- Only read here; the phase checks the values.
-      readBinary(query, largestBinaryRow)
-      commit(conn)
-      closeStatement(insert)
-      closeStatement(query)
-   end)
    pcall(rollback, conn)
-   setAutocommit(conn, true)
-   if not ok then
-      return tostring(err)
-   end
+   pcall(setAutocommit, conn, true)
+   local finish = slotKey(ctx, kind, "Finish")
+   pcall(execList, conn, finish, kind.name .. " finish")
 end
 
-local function setupBinaryInsert(ctx)
-   local backend = ctx.backend
-   local setup = backend.volBinarySetup
-   if type(setup) == "string" then
-      setup = { setup }
-   end
-   for _, sql in ipairs(setup or {}) do
-      exec(ctx.testConn, sql, "binary setup")
-   end
-   setAutocommit(ctx.testConn, false)
-   return { insert = prepare(ctx.testConn, backend.volBinaryInsert),
-            delete = backend.volBinaryDelete
-               and prepare(ctx.testConn, backend.volBinaryDelete),
-            select = prepare(ctx.testConn, backend.volBinarySelect),
-            rows = 0, started = now() }
-end
-
-local function binaryInsertStep(ctx, i, shared)
-   local data = binaryOf(i)
-   if shared.delete then
-      check(shared.delete:execute(i), nil, "delete")
-   end
-   check(shared.insert:execute(i, { data, ctx.types.binary }), nil,
-         "insert")
-   shared.rows = i
-   if i % binaryCheckEvery == 0 then
-      local value = readBinary(shared.select, i)
-      if value ~= data then
-         error(string.format("row %d: %s", i, binaryDifference(value, data)),
-               0)
+local function setupSlot(kind)
+   return function(ctx)
+      local conn = ctx.testConn
+      local ok, shared = pcall(function()
+         execList(conn, slotKey(ctx, kind, "Setup"), kind.name .. " setup")
+         setAutocommit(conn, false)
+         local deleteSql = slotKey(ctx, kind, "Delete")
+         return { insert = prepare(conn, slotKey(ctx, kind, "Insert")),
+                  delete = deleteSql and prepare(conn, deleteSql),
+                  select = prepare(conn, slotKey(ctx, kind, "Select")),
+                  rows = 0, started = now() }
+      end)
+      if not ok then
+         abandonSlot(ctx, kind)
+         error(shared, 0)
       end
-      commit(ctx.testConn)
+      return shared
    end
 end
 
-local function finishBinaryInsert(ctx, shared)
-   commit(ctx.testConn)
-   closeStatement(shared.insert)
-   if shared.delete then
-      closeStatement(shared.delete)
+local function slotStep(kind)
+   return function(ctx, i, shared)
+      local data = kind.valueOf(i)
+      if shared.delete then
+         check(shared.delete:execute(i), nil, "delete")
+      end
+      check(shared.insert:execute(i, { data, ctx.types[kind.typeName] }),
+            nil, "insert")
+      shared.rows = i
+      if i % binaryCheckEvery == 0 then
+         local value = readBinary(shared.select, i)
+         if value ~= data then
+            error(string.format("row %d: %s", i,
+                                valueDifference(value, data)), 0)
+         end
+         commit(ctx.testConn)
+      end
    end
-   closeStatement(shared.select)
-   setAutocommit(ctx.testConn, true)
-   if ctx.backend.volBinaryFinish then
-      exec(ctx.testConn, ctx.backend.volBinaryFinish, "binary finish")
+end
+
+-- Also runs after a failed step (phases.lua calls it then): all
+-- statements are closed; if the commit or a close failed, abandonSlot
+-- ends the phase and the first error is raised.
+local function finishSlot(kind)
+   return function(ctx, shared)
+      local conn = ctx.testConn
+      local ok, err = pcall(commit, conn)
+      for _, key in ipairs({ "insert", "delete", "select" }) do
+         if shared[key] then
+            local closed, closeErr = pcall(closeStatement, shared[key])
+            if ok and not closed then
+               ok, err = false, closeErr
+            end
+         end
+      end
+      if not ok then
+         abandonSlot(ctx, kind)
+         error(err, 0)
+      end
+      setAutocommit(conn, true)
+      execList(conn, slotKey(ctx, kind, "Finish"), kind.name .. " finish")
+      finishTiming(ctx, kind.name, shared, shared.rows)
    end
-   finishTiming(ctx, "binaryInsert", shared, shared.rows)
+end
+
+local function slotPhase(kind)
+   return { name = kind.name, precheck = primeSlotRead(kind),
+            setup = setupSlot(kind), step = slotStep(kind),
+            finish = finishSlot(kind) }
 end
 
 -- Phase vectorBind: the entry of backend.volVectorValues for row i.
@@ -521,7 +636,7 @@ local function vectorOf(ctx, i)
 end
 
 -- Precheck of vectorBind: one row is written and read before the phase
--- takes its counters, as in primeBinaryRead.
+-- takes its counters, as in primeSlotRead.
 local function primeVectorRead(ctx)
    local backend = ctx.backend
    if #backend.volVectorValues == 0 then
@@ -642,11 +757,9 @@ local lobPhaseList = {
      step = lobFetchStep, finish = finishFetch("lobFetch") },
 }
 
-local binaryPhaseList = {
-   { name = "binaryInsert", precheck = primeBinaryRead,
-     setup = setupBinaryInsert, step = binaryInsertStep,
-     finish = finishBinaryInsert },
-}
+local binaryPhaseList = { slotPhase(binaryKind) }
+
+local stringPhaseList = { slotPhase(stringKind) }
 
 local vectorPhaseList = {
    { name = "vectorBind", precheck = primeVectorRead,
@@ -1119,6 +1232,11 @@ function volume.run(ctx)
       tables[#tables + 1] = { backend.volBinaryTableCreate,
                               backend.volBinaryTableDrop }
    end
+   local hasString = backend.volStringTableCreate ~= nil
+   if hasString then
+      tables[#tables + 1] = { backend.volStringTableCreate,
+                              backend.volStringTableDrop }
+   end
    local hasVector = backend.volVectorTableCreate ~= nil
    if hasVector then
       tables[#tables + 1] = { backend.volVectorTableCreate,
@@ -1142,29 +1260,49 @@ function volume.run(ctx)
       end
    end
 
-   local problems = {}
-   local ok, result, err = pcall(phases.run, volCtx, phaseList, rowCount)
-   if ok and result then
-      ok, result, err = pcall(phases.run, volCtx, lobPhaseList,
-                              rowCount // 10)
+   local problems, failedPhases = {}, {}
+   -- Each list has its own table and runs also when a list before
+   -- failed. A failed phase may leave a transaction open and autocommit
+   -- off; both are reset before the next list and the cases. Its finish
+   -- has released its statements, and that of a slot phase has run the
+   -- finish statements of the backend (abandonSlot).
+   local function runList(list, count)
+      local ok, result, err = pcall(phases.run, volCtx, list, count)
+      if ok and result then
+         return
+      end
+      local text = ok and tostring(err) or tostring(result)
+      local names = text:match("^failed phases: (.*)$")
+      if names then
+         failedPhases[#failedPhases + 1] = names
+      else
+         problems[#problems + 1] = text
+      end
+      pcall(rollback, conn)
+      pcall(setAutocommit, conn, true)
    end
-   if ok and result and hasBinary then
-      ok, result, err = pcall(phases.run, volCtx, binaryPhaseList,
-                              binaryRows[ctx.tier])
-   elseif not hasBinary then
+   runList(phaseList, rowCount)
+   runList(lobPhaseList, rowCount // 10)
+   if hasBinary then
+      runList(binaryPhaseList, binaryRows[ctx.tier])
+   else
       report.print("  ", "binaryInsert   skipped: " .. binarySkip, "skip")
    end
-   if ok and result and hasVector then
-      ok, result, err = pcall(phases.run, volCtx, vectorPhaseList,
-                              vectorRows[ctx.tier])
-   elseif not hasVector then
+   if hasString then
+      runList(stringPhaseList, stringRows[ctx.tier])
+   else
+      report.print("  ", "stringInsert   skipped: backend has no"
+                   .. " volStringTableCreate", "skip")
+   end
+   if hasVector then
+      runList(vectorPhaseList, vectorRows[ctx.tier])
+   else
       report.print("  ", "vectorBind     skipped: backend has no"
                    .. " volVectorTableCreate", "skip")
    end
-   if not ok then
-      problems[#problems + 1] = tostring(result)
-   elseif not result then
-      problems[#problems + 1] = err
+   if #failedPhases > 0 then
+      table.insert(problems, 1, "failed phases: "
+                      .. table.concat(failedPhases, ", "))
    end
    printThroughput(volCtx)
 

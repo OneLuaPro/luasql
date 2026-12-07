@@ -268,6 +268,25 @@ return {
    volBinaryInsert = "INSERT INTO luastress_volbin (slot, id, b)"
       .. " VALUES ($1::BIGINT % 16, $1::BIGINT, $2)",
    volBinarySelect = "SELECT b FROM luastress_volbin WHERE id = $1",
+   -- Phase stringInsert has the form of binaryInsert, with the same
+   -- setup: DELETE and INSERT into a table without primary key,
+   -- checkpoint_threshold at 1 MB during the phase. Probe on 2026-12-07
+   -- (one process per variant, after processWarmup, 5000 rows in two
+   -- rounds): with 1 MB the process stayed in a band of -7424 to
+   -- +2708 KB (round 1) and -3348 to +1880 KB (round 2), the second
+   -- round started 6.2 MB lower than the first, about 500 rows/s; with
+   -- the default threshold the buffer pool moved between 4 and 28 MB
+   -- and the process in a band of up to 33 MB.
+   volStringTableCreate = "CREATE TABLE luastress_volstr"
+      .. " (slot INTEGER, id BIGINT, s VARCHAR)",
+   volStringTableDrop = "DROP TABLE IF EXISTS luastress_volstr",
+   volStringSetup = { "CHECKPOINT", "SET checkpoint_threshold = '1MB'" },
+   volStringFinish = "RESET checkpoint_threshold",
+   volStringDelete = "DELETE FROM luastress_volstr"
+      .. " WHERE slot = $1::BIGINT % 16",
+   volStringInsert = "INSERT INTO luastress_volstr (slot, id, s)"
+      .. " VALUES ($1::BIGINT % 16, $1::BIGINT, $2)",
+   volStringSelect = "SELECT s FROM luastress_volstr WHERE id = $1",
    -- Statements run once per process before the first phase
    -- (phases.lua). Probes on 2026-11-13: after statements of DuckDB the
    -- process keeps memory up to a cap of about 13.5 to 15.7 MB, filled
@@ -302,9 +321,13 @@ return {
    --   34 bytes per row in nightly still fails.
    -- - bigRollback, two rounds: smoke at most +0 KB, under the limit;
    --   standard +4800 to +5199 KB in both rounds; nightly +74 799 to
-   --   +76 694 KB, about 79 bytes per row. Bound 1024 KB + 104 bytes per
-   --   row: standard 11 175 KB (2.1 x), nightly 102 581 KB (1.3 x); a
-   --   leak above about 27 bytes per row in nightly still fails.
+   --   +76 694 KB, about 79 bytes per row. Batch string-insert
+   --   (2026-12-07; 11 smoke, 4 standard, 5 nightly runs): smoke at
+   --   most +0 KB; standard +1491 to +6043 KB; nightly +72 291 to
+   --   +81 274 KB, 79 % of the first bound (104 bytes per row), so
+   --   widened by the 80 % rule. Bound 1024 KB + 120 bytes per row:
+   --   standard 12 737 KB (2.1 x), nightly 118 205 KB (1.45 x); a leak
+   --   above about 38 bytes per row in nightly still fails.
    -- - lobInsert, one round, 4000 characters per row: smoke +2993 to
    --   +3859 KB (950), about 4 KB per row; standard +32 655 to
    --   +36 363 KB (9950), about 3.7 KB; nightly +50 744 to +55 661 KB
@@ -312,7 +335,16 @@ return {
    --   of standard. Bound 56 320 KB + 300 bytes per row: smoke
    --   56 598 KB, standard 59 235 KB (1.6 x), nightly 85 602 KB
    --   (1.5 x); a leak above about 0.3 KB per row in nightly still
-   --   fails.
+   --   fails. Its growth up to about 4000 rows is the raw rows DuckDB
+   --   keeps until its first automatic checkpoint (probe18,
+   --   2026-12-06); rows in a table before the phase did not change
+   --   that, and checkpoint_threshold at 1 MB during the phase (batch
+   --   lob-setup) left smoke at +1504 to +5146 KB and slowed nightly
+   --   from 601 to 681 rows/s (8 runs) to 161 rows/s. A leak in the
+   --   binding of long strings is found by phase stringInsert instead,
+   --   whose table does not grow.
+   -- The bounds hold for Windows (private bytes); on Linux (rss)
+   -- bulkInsert in smoke was above its bound in 3 of 10 runs.
    memoryLimits = {
       ["volume.bulkInsert"] = {
          reason = "DuckDB keeps the rows of the growing table in this"
@@ -324,7 +356,7 @@ return {
          reason = "DuckDB keeps the rows of the open transaction in this"
             .. " process; the rollback frees them",
          perRound = 1024,
-         perIteration = 104,
+         perIteration = 120,
       },
       ["volume.lobInsert"] = {
          reason = "DuckDB keeps data of the growing table in this"
