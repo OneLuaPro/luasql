@@ -827,6 +827,20 @@ local function compare(ctx, value, expected, column)
    return "exact"
 end
 
+-- The expected value for messages, with the subtype compare requires:
+-- from a column the backend declares as floating point
+-- (backend.floatColumns) without a number mode, a float, with the name
+-- of the column.
+local function describeExpected(ctx, expected, column)
+   if ctx.numberMode == nil and column ~= nil
+      and type(expected) == "number"
+      and (ctx.backend.floatColumns or {})[column] then
+      return string.format("%.17g (float, float column %s)",
+                           expected + 0.0, column)
+   end
+   return describe(expected)
+end
+
 -- The column a case reads, or nil if it reads an expression.
 local function caseColumn(case)
    if case.readExpression ~= nil then
@@ -1149,7 +1163,8 @@ local function runRowsCase(ctx, id, case)
                limited = true
             else
                problem = string.format("row %d, %s: expected %s, got %s",
-                  count, name, describe(expected), describe(value))
+                  count, name, describeExpected(ctx, expected, column),
+                  describe(value))
             end
          end
          if problem then
@@ -1362,7 +1377,9 @@ local function runCase(ctx, id, case)
       return "fail", "read back correctly, but server has " .. stored.text
    end
    local message = string.format("expected %s, got %s",
-                                 describe(expected), describe(value))
+                                 describeExpected(ctx, expected,
+                                                  caseColumn(case)),
+                                 describe(value))
    if stored and storedOk then
       message = message .. "; stored correctly as " .. stored.text
          .. ", lost while reading"

@@ -2,7 +2,7 @@
 
 After the last scenario, the run removes the test environment of step [`prep`](prep.md), with the module `prep/<dbms>.lua` of the DBMS. It runs only if `prep` ran and `--keep` was not given, and it runs also when scenarios failed, crashed or hung.
 
-The output shows `teardown: done`. If a part of the teardown fails, the run prints a warning with the reason and ends with exit code 1, even if all scenarios passed.
+The output shows `teardown: done`. If a part of the teardown fails, the run prints `ERROR:  cleanup failed: <reason>` and ends with exit code 2 (no verdict), unless a scenario failed (exit code 1). A failed teardown says nothing about the driver: a scenario that leaves something open on the server fails by itself.
 
 The teardown runs in the parent process, on its admin connection, after all child processes have ended.
 

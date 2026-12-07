@@ -35,7 +35,8 @@
 -- connects are taken as the rounds of the lanes divided by that (the
 -- first connect of each lane is not counted). A plain string (the
 -- reason, no bound) is a limit at any height, temporary until a bound
--- is measured. The Lua heap, the server counters and the sessions are
+-- is measured. phases.checkMemoryLimits checks the entry when the run
+-- starts. The Lua heap, the server counters and the sessions are
 -- judged as before.
 
 local dbutil = require("dbutil")
@@ -356,9 +357,12 @@ local function evaluateSeries(state, label, key, limit, problems, reason,
       report.print(prefix, "FAILED: " .. text .. "; above the bound of its"
                    .. " limit (" .. bound.text .. "): " .. reason, "fail")
       problems[#problems + 1] = label .. " grows above the bound"
+   elseif slope > limit and reason and bound then
+      report.print(prefix, "limit: " .. text .. "; within the bound of its"
+                   .. " limit (" .. bound.text .. "): " .. reason, "limit")
+      return true
    elseif slope > limit and reason then
-      report.print(prefix, "limit: " .. text .. "; not judged, " .. reason
-                   .. (bound and (" (bound " .. bound.text .. ")") or ""),
+      report.print(prefix, "limit: " .. text .. "; not judged, " .. reason,
                    "limit")
       return true
    elseif slope > limit then

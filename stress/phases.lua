@@ -56,8 +56,10 @@
 -- change as "refs +n". Any growth fails the phase (tolerance 0), under
 -- the rule of the limit: a first round with refs > 0 runs a second one
 -- (unless confirm = false), and the phase fails if refs grew in both
--- rounds, else in the first, so a reference taken once passes. A phase
--- whose iterations are all warm-up counts no refs. No backend key
+-- rounds, else in the first: a reference taken once passes in a phase
+-- with two rounds, but fails at once in a phase with confirm = false
+-- (e.g. volume.bulkInsert). A phase whose iterations are all warm-up
+-- counts no refs. No backend key
 -- allows growth: a driver that keeps references is a driver defect.
 --
 -- Every sample starts with two full GC cycles (memoryUsage). Between
@@ -145,10 +147,25 @@ local phases = {}
 -- the name of the phase the key of backend.memoryLimits.
 phases.scenario = nil
 
--- Checks the entries of backend.memoryLimits: a string (the reason), or
+-- Checks a part of the bound of a memory limit: nil, or a number >= 0.
+-- Returns nil, or the message.
+local function checkBoundPart(where, limit, field)
+   local value = limit[field]
+   -- value ~= value is NaN.
+   if value ~= nil and (type(value) ~= "number"
+                        or value ~= value or value < 0) then
+      return string.format("%s: %s must be a number >= 0", where, field)
+   end
+   return nil
+end
+
+-- Checks the memory limits of a backend when the run starts, so a bad
+-- entry ends it as a setup error at once, not after a long phase or
+-- soak: each entry of backend.memoryLimits is a string (the reason), or
 -- a table with a string reason and perRound (KB) and/or perIteration
--- (bytes), each a number >= 0. Returns true, or nil and a message (the
--- runner ends with a setup error).
+-- (bytes), each a number >= 0; backend.soakLimits.memory (scenario
+-- soak) is a string, or a table with a string reason and perConnect
+-- (bytes), a number >= 0. Returns true, or nil and a message.
 function phases.checkMemoryLimits(backend)
    for key, limit in pairs(backend.memoryLimits or {}) do
       local where = string.format("backend.memoryLimits[%q]", key)
@@ -157,12 +174,9 @@ function phases.checkMemoryLimits(backend)
             return nil, where .. ": reason must be a string"
          end
          for _, field in ipairs({ "perRound", "perIteration" }) do
-            local value = limit[field]
-            -- value ~= value is NaN.
-            if value ~= nil and (type(value) ~= "number"
-                                 or value ~= value or value < 0) then
-               return nil, string.format("%s: %s must be a number >= 0",
-                                         where, field)
+            local problem = checkBoundPart(where, limit, field)
+            if problem then
+               return nil, problem
             end
          end
          if limit.perRound == nil and limit.perIteration == nil then
@@ -172,6 +186,23 @@ function phases.checkMemoryLimits(backend)
       elseif type(limit) ~= "string" then
          return nil, where .. ": must be a string or a table"
       end
+   end
+   local soakLimit = (backend.soakLimits or {}).memory
+   local where = "backend.soakLimits.memory"
+   if type(soakLimit) == "table" then
+      if type(soakLimit.reason) ~= "string" then
+         return nil, where .. ": reason must be a string"
+      end
+      if soakLimit.perConnect == nil then
+         return nil, where .. ": needs perConnect (or a plain string,"
+            .. " bound pending)"
+      end
+      local problem = checkBoundPart(where, soakLimit, "perConnect")
+      if problem then
+         return nil, problem
+      end
+   elseif soakLimit ~= nil and type(soakLimit) ~= "string" then
+      return nil, where .. ": must be a string or a table"
    end
    return true
 end
@@ -385,9 +416,10 @@ end
 -- (ctx.allowedGrowth, keyed by the counter label) and, for the counter
 -- named in backend.dbmsCursors, by the new open cursors that match one
 -- of its patterns: cursors the DBMS opens itself (e.g. recursive SQL).
--- Cursors that are gone lower the growth, so for that counter, when it
--- grew, the new cursors that match no pattern (the sync query of the
--- check aside) must not be more than the cases accepted either.
+-- Cursors that are gone lower the growth, so for that counter the new
+-- cursors that match no pattern (the sync query of the check aside)
+-- must not be more than the cases accepted either, whether it grew or
+-- not (needs backend.openCursorQuery).
 -- Growth covered that way is a note of one line. Otherwise the lines
 -- of the failure list the new open cursors (backend.openCursorQuery;
 -- only cursors of a type starting with "OPEN" count as open, cached
@@ -448,32 +480,36 @@ function phases.judgeGrowth(ctx, before, after, what)
             failed[#failed + 1] = string.format("%s (idle %d)", text,
                                                 counter.idle)
          end
-      elseif to > from then
+      else
          local byCases = allowed[counter.label] or 0
          local isDbms = dbms ~= nil and dbms.counter == counter.label
          local byDbms = isDbms and dbmsCount or 0
-         local parts = {}
-         if byCases > 0 then
-            parts[#parts + 1] = string.format("%d accepted by its cases",
-                                              byCases)
-         end
-         if byDbms > 0 then
-            parts[#parts + 1] = string.format("%d opened by the DBMS",
-                                              byDbms)
-         end
-         if #parts > 0 then
-            text = text .. " (" .. table.concat(parts, ", ") .. ")"
-         end
-         if to - from > byCases + byDbms then
-            failed[#failed + 1] = text
-         elseif isDbms and ctx.backend.openCursorQuery
-            and unmatched > byCases then
-            -- Gone cursors must not hide one the driver left open.
-            failed[#failed + 1] = string.format("%s, %d new cursor%s not"
-               .. " opened by the DBMS", text, unmatched,
-               unmatched > 1 and "s" or "")
-         else
-            covered[#covered + 1] = text
+         -- Gone cursors lower the counter, so they must not hide one the
+         -- driver left open: checked also when the counter did not grow.
+         local hidden = isDbms and ctx.backend.openCursorQuery ~= nil
+            and unmatched > byCases
+         if to > from or hidden then
+            local parts = {}
+            if byCases > 0 then
+               parts[#parts + 1] = string.format("%d accepted by its"
+                                                 .. " cases", byCases)
+            end
+            if byDbms > 0 then
+               parts[#parts + 1] = string.format("%d opened by the DBMS",
+                                                 byDbms)
+            end
+            if #parts > 0 then
+               text = text .. " (" .. table.concat(parts, ", ") .. ")"
+            end
+            if to - from > byCases + byDbms then
+               failed[#failed + 1] = text
+            elseif hidden then
+               failed[#failed + 1] = string.format("%s, %d new cursor%s"
+                  .. " not opened by the DBMS", text, unmatched,
+                  unmatched > 1 and "s" or "")
+            else
+               covered[#covered + 1] = text
+            end
          end
       end
    end
@@ -656,7 +692,7 @@ local function describeProcess(result)
    return text
 end
 
--- Runs one phase and returns a short summary, and the reason of a limit
+-- Runs one phase and returns a short summary, and the text of a limit
 -- (backend.memoryLimits) if the process memory grew over the limit.
 -- Raises an error on failure.
 local function runPhase(ctx, phase, count, sid)
@@ -698,7 +734,7 @@ local function runPhase(ctx, phase, count, sid)
       end
    end
 
-   local limitReason
+   local limitText
    if growth and growth > processLimitKb then
       local secondGrowth = second and judgedGrowth(second)
       if not secondGrowth or secondGrowth > processLimitKb then
@@ -713,7 +749,7 @@ local function runPhase(ctx, phase, count, sid)
          if not reason then
             error(text, 0)
          end
-         limitReason = reason
+         limitText = "process memory not judged, " .. reason
          if limit then
             -- The same rule as the limit: above the bound in both rounds
             -- where there is a second one, else in the first. Both
@@ -724,7 +760,9 @@ local function runPhase(ctx, phase, count, sid)
                error(string.format("%s, above the bound of its limit (%s):"
                                    .. " %s", text, bound, reason), 0)
             end
-            limitReason = string.format("%s (bound %s)", reason, bound)
+            limitText = string.format("process memory within the bound"
+                                      .. " of its limit (%s): %s", bound,
+                                      reason)
          end
       end
    end
@@ -754,7 +792,7 @@ local function runPhase(ctx, phase, count, sid)
    if first.notMeasured then
       parts[#parts + 1] = "memory not measured (all iterations are"
          .. " warm-up)"
-      return table.concat(parts, ", "), limitReason
+      return table.concat(parts, ", "), limitText
    end
    if first.processBefore then
       local text = memory.label .. " " .. describeProcess(first)
@@ -766,7 +804,7 @@ local function runPhase(ctx, phase, count, sid)
    local last = second or first
    parts[#parts + 1] = "lua " .. signedKb(last.luaAfter - last.luaBefore)
    parts[#parts + 1] = describeRefs(first, second)
-   return table.concat(parts, ", "), limitReason
+   return table.concat(parts, ", "), limitText
 end
 
 -- Runs all phases with 'count' iterations each and prints one line per
@@ -784,12 +822,11 @@ function phases.run(ctx, list, count)
 
    local failed = {}
    for _, phase in ipairs(list) do
-      local phaseOk, result, limitReason = pcall(runPhase, ctx, phase,
-                                                 count, sid)
+      local phaseOk, result, limitText = pcall(runPhase, ctx, phase,
+                                               count, sid)
       local prefix = string.format("  %-14s ", phase.name)
-      if phaseOk and limitReason then
-         report.print(prefix, result .. "; limit: process memory not"
-                         .. " judged, " .. limitReason, "limit")
+      if phaseOk and limitText then
+         report.print(prefix, result .. "; limit: " .. limitText, "limit")
       elseif phaseOk then
          report.print(prefix, result, "pass")
       else

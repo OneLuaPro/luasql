@@ -98,10 +98,13 @@ local function parseOnly(text)
 end
 
 -- Exit codes of the run. exitFailure is a verdict on the driver: a
--- scenario or the cleanup failed, or the driver does not offer the API
--- its backend declares. exitNoVerdict is everything else that ends a run
--- without a verdict: a usage error, a setup error (driver not loadable,
--- connection, prep step) or an error that escapes a scenario.
+-- scenario failed, or the driver does not offer the API its backend
+-- declares. exitNoVerdict is everything else that ends a run without a
+-- verdict: a usage error, a setup error (driver not loadable,
+-- connection, prep step), an error that escapes a scenario, or a failed
+-- cleanup (teardown of the prep step). A scenario that leaves something
+-- open fails by itself (phases.judgeGrowth), so a failed cleanup says
+-- nothing more about the driver; exitFailure wins over it.
 local exitOk = 0
 local exitFailure = 1
 local exitNoVerdict = 2
@@ -120,9 +123,9 @@ local function parseArguments()
    local parser = argparse("stress", "Stress test runner for LuaSQL drivers.")
    parser:help_max_width(80)
    parser.error = usageError
-   parser:epilog("Exit codes: 0 passed, 1 a scenario or the cleanup failed"
-                 .. " or the driver does not match its backend, 2 no"
-                 .. " verdict (usage, setup or internal error).")
+   parser:epilog("Exit codes: 0 passed, 1 a scenario failed or the driver"
+                 .. " does not match its backend, 2 no verdict (usage,"
+                 .. " setup, teardown or internal error).")
    parser:argument("dbms", "DBMS to test, selects config/<dbms>.lua and"
                    .. " backend/<dbms>.lua.")
    parser:argument("tier", "Test tier (default: smoke).")
@@ -230,15 +233,15 @@ local function runPrep(options, config, values, admin, cleanups)
    return true
 end
 
--- Runs the registered cleanup functions in reverse order.
--- Returns true if all of them succeeded.
+-- Runs the registered cleanup functions in reverse order and prints a
+-- failed one as an ERROR line. Returns true if all of them succeeded.
 local function runCleanups(cleanups)
    local allOk = true
    for i = #cleanups, 1, -1 do
       local ok, result, err = pcall(cleanups[i])
       if not ok or not result then
-         io.stderr:write("warning: cleanup failed: ",
-                         tostring(ok and err or result), "\n")
+         report.print("ERROR:  ", "cleanup failed: "
+                      .. tostring(ok and err or result), "fail")
          allOk = false
       end
    end
@@ -862,17 +865,18 @@ local function main()
 
    printEnd(started)
 
-   -- A failed cleanup is a verdict and wins over an exit without one.
+   -- A failed cleanup gives no verdict; a failed scenario (runCode
+   -- exitFailure) wins over it.
    if not ok then
       io.stderr:write("internal error: ", tostring(runOk), "\n")
-      os.exit(cleanupOk and exitNoVerdict or exitFailure)
+      os.exit(exitNoVerdict)
    end
    if not runOk then
       io.stderr:write("error: ", tostring(runErr), "\n")
-      os.exit(cleanupOk and (runCode or exitNoVerdict) or exitFailure)
+      os.exit(runCode or exitNoVerdict)
    end
    if not cleanupOk then
-      os.exit(exitFailure)
+      os.exit(exitNoVerdict)
    end
    report.print("", "done", "pass")
    os.exit(exitOk)

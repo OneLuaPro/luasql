@@ -265,8 +265,9 @@ return {
    -- session. A phase fails if one grows.
    serverCounters = { transactionCounter, preparedCounter },
    transactionCounter = transactionCounter,
-   -- The process memory of these phases is not judged (see above); the
-   -- Lua heap, the counters and the data are.
+   -- The process memory of these phases is judged against the bound of
+   -- their limit (see above); the Lua heap, the counters and the data as
+   -- usual.
    memoryLimits = {
       ["connectionLifecycle.connectClose"] = tlsConnect,
       ["connectionLifecycle.connectGc"] = tlsConnect,
