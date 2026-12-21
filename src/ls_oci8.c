@@ -14,7 +14,9 @@ objects (@{environment}, @{connection}, @{cursor}) and prepared statements
 parameters that stay bound and `statement:reset`.
 
 The driver needs the DLLs of Oracle Instant Client 23 (64-bit). If they are
-not found, `require` raises an error that names the missing `oci.dll`; the
+not found, `require` raises an error that names the missing `oci.dll`; on
+Windows it also refuses an older Oracle client found first, unless the
+environment variable `LUASQL_OCI8_CLIENTCHECK` is `warn`. The
 @{03-oracle.md|Oracle topic} describes the setup, the data types and the
 behavior of Oracle that is worth knowing.
 
@@ -364,7 +366,8 @@ static int checkerr (lua_State *L, sword status, OCIError *errhp);
 static env_data *getenvironment (lua_State *L) {
 	env_data *env = (env_data *)luaL_checkudata (L, 1, LUASQL_ENVIRONMENT_OCI8);
 	luaL_argcheck (L, env != NULL, 1, LUASQL_PREFIX"environment expected");
-	luaL_argcheck (L, !env->closed, 1, LUASQL_PREFIX"environment is closed");
+	if (env->closed)
+		luaL_error (L, LUASQL_PREFIX"environment is closed");
 	return env;
 }
 
@@ -375,7 +378,8 @@ static env_data *getenvironment (lua_State *L) {
 static conn_data *getconnection (lua_State *L) {
 	conn_data *conn = (conn_data *)luaL_checkudata (L, 1, LUASQL_CONNECTION_OCI8);
 	luaL_argcheck (L, conn != NULL, 1, LUASQL_PREFIX"connection expected");
-	luaL_argcheck (L, !conn->closed, 1, LUASQL_PREFIX"connection is closed");
+	if (conn->closed)
+		luaL_error (L, LUASQL_PREFIX"connection is closed");
 	return conn;
 }
 
@@ -386,7 +390,8 @@ static conn_data *getconnection (lua_State *L) {
 static cur_data *getcursor (lua_State *L) {
 	cur_data *cur = (cur_data *)luaL_checkudata (L, 1, LUASQL_CURSOR_OCI8);
 	luaL_argcheck (L, cur != NULL, 1, LUASQL_PREFIX"cursor expected");
-	luaL_argcheck (L, !cur->closed, 1, LUASQL_PREFIX"cursor is closed");
+	if (cur->closed)
+		luaL_error (L, LUASQL_PREFIX"cursor is closed");
 	return cur;
 }
 
@@ -396,7 +401,8 @@ static cur_data *getcursor (lua_State *L) {
 static stmt_data *getstatement (lua_State *L) {
 	stmt_data *stmt = (stmt_data *)luaL_checkudata (L, 1, LUASQL_STATEMENT_OCI8);
 	luaL_argcheck (L, stmt != NULL, 1, LUASQL_PREFIX"statement expected");
-	luaL_argcheck (L, !stmt->closed, 1, LUASQL_PREFIX"statement is closed");
+	if (stmt->closed)
+		luaL_error (L, LUASQL_PREFIX"statement is closed");
 	return stmt;
 }
 
@@ -828,6 +834,18 @@ static void free_column_buffers (lua_State *L, cur_data *cur, int i) {
 */
 #define VECTOR_TEXT_BYTES 40
 #define VECTOR_TEXT_TRIES 3
+/* OCIVectorToText (client 23 on) is called through this pointer only. On
+   Windows oci.dll is delay-loaded and luaopen_luasql_oci8 resolves the
+   function with GetProcAddress, so an older client (loaded with
+   LUASQL_OCI8_CLIENTCHECK=warn) leaves it NULL instead of a call that the
+   delay-load helper would end with an exception. */
+typedef sword (*vectortotext_fn) (OCIVector *, OCIError *, OraText *, ub4 *,
+                                  ub4);
+#ifdef _WIN32
+static vectortotext_fn vector_to_text = NULL;
+#else
+static vectortotext_fn vector_to_text = (vectortotext_fn)OCIVectorToText;
+#endif
 static int push_vector (lua_State *L, cur_data *cur, OCIVector *vec) {
 	ub4 dim = 0;
 	size_t cap;
@@ -835,6 +853,12 @@ static int push_vector (lua_State *L, cur_data *cur, OCIVector *vec) {
 	sword status = OCI_ERROR;
 	int tries;
 
+	if (vector_to_text == NULL) {
+		lua_pushnil (L);
+		lua_pushfstring (L, LUASQL_PREFIX"VECTOR needs Oracle client %d or "
+			"later", (int)OCI_MAJOR_VERSION);
+		return 2;
+	}
 	if (OCI8_FAILED (OCIAttrGet ((dvoid *)vec, OCI_DTYPE_VECTOR,
 			(dvoid *)&dim, (ub4 *)0, OCI_ATTR_VECTOR_DIMENSION, cur->errhp)))
 		dim = 0;
@@ -847,7 +871,7 @@ static int push_vector (lua_State *L, cur_data *cur, OCIVector *vec) {
 		if (buf == NULL)
 			return out_of_memory (L);
 		len = (ub4)cap;
-		status = OCIVectorToText (vec, cur->errhp, (OraText *)buf, &len,
+		status = vector_to_text (vec, cur->errhp, (OraText *)buf, &len,
 			OCI_DEFAULT);
 		if (!OCI8_FAILED (status)) {
 			lua_pushlstring (L, buf, (size_t)len);
@@ -3125,20 +3149,99 @@ static void create_metatables (lua_State *L) {
 }
 
 
+#ifdef _WIN32
+/*
+** The client check at require. oci.dll is delay-loaded (see
+** CMakeLists.txt), so a missing or an older client would only fail at the
+** first call of a function it lacks, with an exception of the delay-load
+** helper. Here oci.dll is loaded, the functions newer than old clients are
+** resolved, and the version of the client (OCIClientVersion, client 10.2
+** on) is compared with the major version of the SDK the driver is built
+** with. Raises if oci.dll is missing, if the client is older (unless
+** LUASQL_OCI8_CLIENTCHECK is "warn") or if that variable has another value.
+** With "warn" an older client is loaded with a warning (lua_warning from
+** Lua 5.4 on, else stderr). Elsewhere the dynamic loader binds all
+** functions at require (Lua loads C modules with RTLD_NOW).
+*/
+typedef void (*clientversion_fn) (sword *, sword *, sword *, sword *,
+                                  sword *);
+static void check_client (lua_State *L) {
+	const char *mode = getenv ("LUASQL_OCI8_CLIENTCHECK");
+	int warn = 0;
+	HMODULE oci;
+	clientversion_fn client_version;
+	sword major = 0, minor = 0, update = 0, increment = 0, ext = 0;
+	wchar_t wpath[MAX_PATH];
+	char path[4 * MAX_PATH];
+
+	if (mode != NULL && *mode != '\0') {
+		if (strcmp (mode, "warn") == 0)
+			warn = 1;
+		else if (strcmp (mode, "error") != 0)
+			luaL_error (L, "luasql.oci8: LUASQL_OCI8_CLIENTCHECK must be "
+				"'error' or 'warn', got '%s'", mode);
+	}
+	oci = LoadLibraryA ("oci.dll");
+	if (oci == NULL)
+		luaL_error (L, "luasql.oci8: Oracle Instant Client not found "
+			"(oci.dll, error %d). Copy the DLLs of Oracle Instant Client %d "
+			"(64-bit) into the folder 'lib\\3rdparty' of your OneLuaPro "
+			"installation or add its folder to PATH.", (int)GetLastError (),
+			(int)OCI_MAJOR_VERSION);
+#ifdef SQLT_VEC
+	vector_to_text = (vectortotext_fn)GetProcAddress (oci, "OCIVectorToText");
+#endif
+	client_version = (clientversion_fn)GetProcAddress (oci,
+		"OCIClientVersion");
+	if (client_version != NULL) {
+		client_version (&major, &minor, &update, &increment, &ext);
+		if (major >= OCI_MAJOR_VERSION)
+			return;
+	}
+	/* an older client: its version and the file actually loaded */
+	wpath[0] = L'\0';
+	path[0] = '\0';
+	if (GetModuleFileNameW (oci, wpath, MAX_PATH) == 0
+			|| WideCharToMultiByte (CP_UTF8, 0, wpath, -1, path,
+				(int)sizeof (path), NULL, NULL) == 0)
+		strcpy (path, "oci.dll");
+	if (client_version != NULL)
+		lua_pushfstring (L, "%d.%d.%d.%d.%d", (int)major, (int)minor,
+			(int)update, (int)increment, (int)ext);
+	else
+		lua_pushliteral (L, "a version before 10.2");
+	lua_pushfstring (L, "luasql.oci8: Oracle client %d or later required, "
+		"found %s (%s)", (int)OCI_MAJOR_VERSION, lua_tostring (L, -1), path);
+	lua_remove (L, -2);
+	if (!warn) {
+		lua_pushfstring (L, ". Copy the DLLs of Oracle Instant Client %d "
+			"(64-bit) into the folder 'lib\\3rdparty' of your OneLuaPro "
+			"installation or put its folder in front of PATH. "
+			"LUASQL_OCI8_CLIENTCHECK=warn loads it anyway (not tested).",
+			(int)OCI_MAJOR_VERSION);
+		lua_concat (L, 2);
+		lua_error (L);
+	}
+	lua_pushliteral (L, " (loaded anyway)");
+	lua_concat (L, 2);
+#if LUA_VERSION_NUM >= 504
+	lua_warning (L, lua_tostring (L, -1), 0);
+#else
+	fprintf (stderr, "%s\n", lua_tostring (L, -1));
+	fflush (stderr);
+#endif
+	lua_pop (L, 1);
+}
+#endif
+
+
 /*
 ** Creates the metatables for the objects and registers the
 ** driver open method.
 */
 LUASQL_API int luaopen_luasql_oci8 (lua_State *L) {
 #ifdef _WIN32
-  /* oci.dll is delay-loaded (see CMakeLists.txt). Probe for it here, so the
-   * user gets a helpful message instead of a generic loader error. */
-  if (LoadLibraryA ("oci.dll") == NULL)
-    return luaL_error (L,
-		       "luasql.oci8: Oracle Instant Client not found (oci.dll, error %d). "
-		       "Copy the DLLs of Oracle Instant Client 23 (64-bit) into the folder "
-		       "'lib\\3rdparty' of your OneLuaPro installation or add its folder "
-		       "to PATH.", (int)GetLastError ());
+	check_client (L);
 #endif
 	struct luaL_Reg driver[] = {
 		{"oci8", create_environment},

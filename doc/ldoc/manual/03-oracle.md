@@ -19,6 +19,33 @@ OneLuaPro distribution:
 luasql.oci8: Oracle Instant Client not found (oci.dll, error 126). ...
 ```
 
+On Windows `require` also checks the version of the client it has loaded
+(`OCIClientVersion`). A client older than the major version of the Oracle
+SDK the driver is built with (23) is refused with a message that names the
+version found and the `oci.dll` loaded, e.g. when an older Oracle home comes
+first in `PATH`:
+
+```
+luasql.oci8: Oracle client 23 or later required, found 19.3.0.0.0 (C:\oracle\product\19\bin\oci.dll). ...
+```
+
+The environment variable `LUASQL_OCI8_CLIENTCHECK`, read at `require`,
+decides what happens then: `error` (the default, also when the variable is
+not set or empty) refuses the client, `warn` loads it with a warning, any
+other value makes `require` raise. The warning is a Lua warning
+(`lua_warning`) from Lua 5.4 on, a line on stderr before; the standalone
+interpreter `lua` starts with warnings off, so it shows only with `lua -W`
+or after `warn("@on")`. The driver is not tested with an older client.
+Tried once with Instant Client 19.33 against an Oracle 23ai server: the
+server sends `VECTOR` as the text of a `CLOB`, `JSON` as binary and
+`BOOLEAN` as a number; options or data types the client does not know give
+the error of OCI, and a `VECTOR` value the client cannot convert gives `nil`
+and `VECTOR needs Oracle client 23 or later`.
+
+A process uses one Oracle client. Mixing the DLLs of two clients fails, e.g.
+the ODBC driver of an Oracle home together with an Instant Client found
+earlier in the search path (Windows error 1114).
+
 No other installation is needed: no `ORACLE_HOME`, no `NLS_LANG`. Files of
 Oracle Net (`sqlnet.ora`, `tnsnames.ora`) are optional; the client looks for
 them in the folder given by `TNS_ADMIN`, else in `network\admin` of
@@ -614,8 +641,11 @@ common to all drivers, among them the handling of errors, are in the
   English (`OCILogon`). The `ORA-` code is the same.
 - **`conn:commit()` and `conn:rollback()` return `true`**; LuaSQL returns no
   value on success.
-- **There is no `cur:numrows()`**; LuaSQL has it (the number of rows fetched
-  so far).
+- **There is no `cur:numrows()`**; LuaSQL has it (through
+  `OCI_ATTR_NUM_ROWS`, the number of rows fetched so far).
+- **A closed object raises `LuaSQL: connection is closed`** (and the same
+  for an environment, a cursor and a statement), as the other drivers do;
+  LuaSQL wraps the same text in `bad argument #1 to 'execute' (...)`.
 - **A column of a type the driver does not support** (`LONG`, `BFILE` ...)
   gives `nil` and a message; LuaSQL raises an error, also for `RAW`, `BLOB`,
   `BINARY_DOUBLE` and the other types the driver now reads.
@@ -631,7 +661,9 @@ Beyond what the fork adds to all drivers (see the
 - data types, also `VECTOR` (see Data Types above);
 - logon with external credentials: operating system, wallet (see Without a
   Password above);
-- threads (see Threads above).
+- threads (see Threads above);
+- the check of the client version at `require` and the environment variable
+  `LUASQL_OCI8_CLIENTCHECK` (see Setup above).
 
 ### Fixes
 

@@ -1646,6 +1646,67 @@ print("-- blocks of rows (array fetch)")
   drop("lt_oci8_blk")
 end)()
 
+print("-- closed objects, numrows, client check")
+;(function ()
+  -- closed objects raise with the message of the other drivers, without
+  -- "bad argument #1 to ..."; luaL_error puts the position of the call
+  -- in front, as with every error raised from Lua
+  local e2 = assert(luasql.oci8())
+  local c2 = assert(e2:connect(args.connect, args.user, passwd))
+  local s2 = assert(c2:prepare("SELECT 1 FROM dual"))
+  local k2 = assert(c2:execute("SELECT 1 FROM dual"))
+  check("there is no cur:numrows()", k2.numrows == nil, tostring(k2.numrows))
+  k2:close()
+  s2:close()
+  c2:close()
+  e2:close()
+  local function closed(name, f, want)
+    local ok, msg = pcall(f)
+    msg = tostring(msg)
+    check(name .. " raises '" .. want .. "'", not ok
+      and msg:sub(-#want) == want and not msg:find("bad argument", 1, true),
+      mask(msg))
+  end
+  closed("cur:fetch after close", function () return k2:fetch() end,
+    "LuaSQL: cursor is closed")
+  closed("stmt:reset after close", function () return s2:reset() end,
+    "LuaSQL: statement is closed")
+  closed("conn:execute after close",
+    function () return c2:execute("SELECT 1 FROM dual") end,
+    "LuaSQL: connection is closed")
+  closed("env:connect after close",
+    function () return e2:connect(args.connect, args.user, passwd) end,
+    "LuaSQL: environment is closed")
+
+  -- the client check at require (Windows): LUASQL_OCI8_CLIENTCHECK in a
+  -- child process each; the client of the test passes the check
+  local lua = arg and arg[-1]
+  if package.config:sub(1, 1) ~= "\\" or not lua then
+    info("client check", "skipped: not Windows, or no interpreter in arg[-1]")
+    return
+  end
+  local function child(value)
+    local cmd = string.format('set "LUASQL_OCI8_CLIENTCHECK=%s" && "%s"'
+      .. ' -W -e "print(pcall(require, \'luasql.oci8\'))" 2>&1', value, lua)
+    local f = io.popen(cmd)
+    local out = f and f:read("*a") or ""
+    if f then f:close() end
+    return out
+  end
+  for _, value in ipairs{ "", "error", "warn" } do
+    local out = child(value)
+    check(string.format("LUASQL_OCI8_CLIENTCHECK '%s': require works, no"
+      .. " warning", value),
+      out:find("^true") ~= nil and out:find("luasql.oci8:", 1, true) == nil,
+      out)
+  end
+  local out = child("bogus")
+  check("LUASQL_OCI8_CLIENTCHECK 'bogus': require raises",
+    out:find("^false") ~= nil
+      and out:find("luasql.oci8: LUASQL_OCI8_CLIENTCHECK must be 'error' or"
+        .. " 'warn', got 'bogus'", 1, true) ~= nil, out)
+end)()
+
 print("-- logon without a password, proxy")
 do
   local cnp, en = env:connect(args.connect, args.user)
