@@ -168,7 +168,7 @@ stored as text in the fixed form:
 conn:execute("INSERT INTO log (at) VALUES (time_fmt_datetime(time_now()))")
 ```
 
-Two consequences are worth knowing:
+Three consequences are worth knowing:
 
 - **`lower`, `upper`, `LIKE` and the collation `NOCASE` are replaced** if
   the build of sqlean has its module `unicode`. Its versions know the case
@@ -184,6 +184,22 @@ Two consequences are worth knowing:
 - **The `fileio` functions read and write files** with the rights of the
   program, e.g. `fileio_read('C:/...')`. Do not run SQL text from an
   untrusted source.
+- **`text_lower`, `text_upper`, `text_like` and the collation `text_nocase`
+  are the lasting way for text beyond ASCII.** The replacement of `lower`,
+  `upper`, `LIKE` and `NOCASE` comes from the module `unicode`, which
+  sqlean 0.29 and later no longer have: with such a build they are the
+  versions of SQLite again, which know the case of ASCII letters only. The
+  `text_*` functions and `text_nocase` are part of sqlean 0.28 as well, so
+  SQL written with them behaves the same with older and newer builds.
+  `text_like` takes the pattern first, as `like()`, and has no escape
+  character. A plain SQLite without sqlean cannot use a table or an index
+  with the collation `text_nocase`.
+
+```lua
+conn:execute("CREATE TABLE emp (name TEXT COLLATE text_nocase)")
+local cur = assert(conn:execute(
+  "SELECT name FROM emp WHERE text_like(?, name)", "äp%"))
+```
 
 ## Transactions
 
@@ -299,6 +315,12 @@ These come from SQLite, not from the driver, and are kept as they are:
   it reads a field of an internal structure of SQLite at a fixed offset; for
   `":memory:"` it returns 0. How these functions behave may still change;
   they are not part of the reference.
+- **`lower`, `upper`, `LIKE` and the collation `NOCASE` depend on the
+  build of sqlean**: with its module `unicode` (sqlean 0.28 and earlier)
+  they know the case of all letters, without it (sqlean 0.29 and later, or
+  a build without sqlean) only the case of ASCII letters. For text beyond
+  ASCII, `text_lower`, `text_upper`, `text_like` and the collation
+  `text_nocase` behave the same in both (see sqlean above).
 
 ## Differences from lunarmodules/luasql
 
