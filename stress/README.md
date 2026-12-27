@@ -864,7 +864,7 @@ Tested with DuckDB 1.5.6 on Windows 10, a static build of `luasql.duckdb`. Tier 
 
 ### Firebird
 
-Tested with Firebird 5.0.4 (SuperServer) on Windows 10 and the `luasql.firebird` of this fork, a build with the client of Firebird 6 linked statically. Tier smoke takes about 2½ minutes, tier nightly about 2 hours, of it about 20 minutes for the 40 000 logons of `connectionLifecycle`. `luasql.firebird` has prepared statements since its bind API (task `bindapi-firebird`) and one driver option, `locktimeout` (task `locktimeout-firebird`). The suite tests all scenarios but `warnings`; of `prefetch` only `optionValues`, with `locktimeout`.
+Tested with Firebird 5.0.4 (SuperServer) on Windows 10 and the `luasql.firebird` of this fork, a build with the client of Firebird 5.0.5 linked statically. Tier smoke takes about 2½ minutes, tier nightly about 2 hours, of it about 20 minutes for the 40 000 logons of `connectionLifecycle`. `luasql.firebird` has prepared statements since its bind API (task `bindapi-firebird`) and one driver option, `locktimeout` (task `locktimeout-firebird`). The suite tests all scenarios but `warnings`; of `prefetch` only `optionValues`, with `locktimeout`.
 
 **Encryption** (line `encryption:` of the run header): `WIRE_ENCRYPTED` and `WIRE_CRYPT_PLUGIN` of the namespace `SYSTEM`, e.g. `wire encryption ChaCha64` with the defaults of Firebird 5 (`WireCrypt` `Required` on the server, `Enabled` on the client), the same with `isql` 5.0.4 and with the client of `luasql.firebird`; `none` if the attachment is not encrypted. An unencrypted attachment could not be tried, because the server of the tests requires encryption.
 

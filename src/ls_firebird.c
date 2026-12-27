@@ -35,7 +35,8 @@ All objects follow the same rules:
 Besides the function @{firebird} and the table @{type}, the module holds the
 strings `_VERSION` (e.g. `"LuaSQL 2.8.1 (for Lua 5.5)"`), `_COPYRIGHT`,
 `_DESCRIPTION` and `_CLIENTVERSION` (the version of the client library, e.g.
-`"WI-T6.3.0.2469 Firebird 6.0 Initial"`).
+`"WI-V6.3.5.2084 Firebird 5.0"`; the leading 6.3 is the InterBase
+compatibility version, the Firebird version is at the end).
 
 @module luasql.firebird
 @usage

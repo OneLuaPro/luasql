@@ -2,7 +2,7 @@
 -- Firebird specific functions for the stress test runner.
 --
 -- Tested with Firebird 5.0.4 (SuperServer) and luasql.firebird with
--- the static client of Firebird 6. The test user needs CREATE TABLE in
+-- the static client of Firebird 5.0.5. The test user needs CREATE TABLE in
 -- the test database; the admin user (SYSDBA or the owner of the
 -- database) sees all attachments in the monitoring tables (MON$...), a
 -- regular user only its own.

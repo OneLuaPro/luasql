@@ -2,7 +2,7 @@
 
 The driver `luasql.firebird` connects to Firebird databases through the
 client library of Firebird. It has been tested with Firebird 5.0.4
-(SuperServer) on Windows and the client of Firebird 6.0, built into the
+(SuperServer) on Windows and the client of Firebird 5.0.5, built into the
 driver.
 
 ## Setup
@@ -163,10 +163,10 @@ What follows from the conversion by the server:
   accepted; they make sense with autocommit off, since with autocommit on a
   transaction ends with its statement or cursor.
 - **Autocommit costs time**: a statement needs a start and a commit of its
-  transaction in addition. Measured on one machine (localhost, Firebird
-  5.0.4, client 6.0), a small query took about twice as long with autocommit
-  on. Many statements in a row are faster with autocommit off and one commit
-  at the end.
+  transaction in addition. Measured on one machine (see Measured Times), a
+  short prepared query took about four times as long with autocommit on.
+  Many statements in a row are faster with autocommit off and one commit at
+  the end.
 
 ### Lock Timeout
 
@@ -212,10 +212,10 @@ come from `fetch`.
 ## Measured Times
 
 Prepared statements save time. Measured on one machine (localhost, Firebird
-5.0.4, client 6.0) with a short query, a prepared statement took about
-160 µs per execute in one transaction and about 620 µs with autocommit on;
+5.0.4, client 5.0.5) with a short query, a prepared statement took about
+160 µs per execute in one transaction and about 640 µs with autocommit on;
 `conn:execute` with autocommit on, which prepares at each call, about
-750 µs.
+790 µs.
 
 ## Behavior Worth Knowing
 
@@ -329,7 +329,10 @@ Beyond what the fork adds to all drivers (see the
 - long values as temporary `BLOB`s;
 - `conn:setoption` and `conn:getoption` with the option `locktimeout` (see
   Lock Timeout);
-- `luasql._CLIENTVERSION`, the version of the Firebird client library.
+- `luasql._CLIENTVERSION`, the version of the Firebird client library as
+  `isc_get_client_version` gives it, e.g. `"WI-V6.3.5.2084 Firebird 5.0"`;
+  the leading `6.3` is the InterBase compatibility version, the Firebird
+  version is at the end.
 
 ### Fixes
 
