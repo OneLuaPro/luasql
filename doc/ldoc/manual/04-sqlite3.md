@@ -5,7 +5,7 @@ server: a database is a single file, opened directly by the driver, or a
 database in memory. Built against sqlean, SQLite with a bundle of
 extensions, the driver offers their functions in SQL as well (build option
 `LUASQL_SQLITE3_SQLEAN`, see sqlean below). It has been tested with Lua 5.5
-on Windows against SQLite 3.53.4 with sqlean 0.28.4-20-g912ae88 (a static
+on Windows against SQLite 3.55.0 with sqlean 0.28.4-22-g8b4e8c2 (a static
 build), and on Linux with SQLite 3.45 and 3.50.
 
 ## Connecting
