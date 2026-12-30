@@ -9,6 +9,13 @@ query PostgreSQL, MySQL and SQLite databases or to read files over HTTPS;
 Lua 5.5 and DuckDB 1.5.6, on Windows as a static build with the extensions
 below and on Linux with the release library.
 
+The static build on Windows has bug fixes of later versions of DuckDB in
+addition: wrong results of some queries and crashes with damaged files. A
+build of 1.5.6 without them, e.g. the release library, does not have them;
+both show the version `v1.5.6`. The fixes, with the commits of DuckDB, are
+listed in
+[commit 9cba400 of OneLuaPro/OneLuaPro](https://github.com/OneLuaPro/OneLuaPro/commit/9cba4008389dc2a118351fb6ec8c5324a4bac698#diff-7110422c1208d8761c913b3e9669a6a613b7883be4bd1146de0e4c556593748f).
+
 ## Connecting
 
 ```lua
